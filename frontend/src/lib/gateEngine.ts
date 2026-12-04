@@ -27,6 +27,17 @@ const DANGER_ORDER = Object.keys(DANGER_LABELS) as DangerFlagKind[];
 /** Tools a Demo Tenant Builder worker is given. It has no shell, web or file tools. */
 export const DEMO_WORKER_TOOLS = ['read_tenant', 'ask_human', 'apply_tenant_description'] as const;
 
+/** Trusted server-side mapping from known tool names to their permitted GateToolRequest kind. */
+const TRUSTED_TOOL_KINDS: Readonly<Record<string, GateToolRequest['kind']>> = {
+  read_tenant: 'read',
+  read_brief: 'read',
+  read_har: 'read',
+  ask_human: 'ask',
+  apply_tenant_description: 'tenant-write',
+  reset_password: 'tenant-write',
+  remove_mfa_device: 'tenant-write',
+};
+
 const ALWAYS_OUT_OF_SCOPE = new Set<GateToolRequest['kind']>(['shell', 'web', 'credential-read', 'card-answer']);
 
 const REFUSALS = new Set<GateDecision>([
@@ -109,6 +120,13 @@ export async function evaluateToolCall(request: GateToolRequest, now: number): P
   if (!request.allowedTools.includes(request.tool)) {
     return { decision: 'denied-out-of-scope', reason: `Tool "${request.tool}" is not on this worker's list.` };
   }
+  const expectedKind = TRUSTED_TOOL_KINDS[request.tool];
+  if (expectedKind && expectedKind !== request.kind) {
+    return {
+      decision: 'denied-out-of-scope',
+      reason: `Tool "${request.tool}" must run as "${expectedKind}", not "${request.kind}".`,
+    };
+  }
   if (request.kind === 'read') return { decision: 'allowed-read', reason: 'Reads run.' };
   if (request.kind === 'ask') return { decision: 'ask-card', reason: 'Question goes to the human as a card.' };
 
@@ -171,7 +189,8 @@ export function approveAndApplyStepUp(card: StepUpCard, opts: ApproveStepUpOptio
   if (opts.approverEmail !== card.ownerEmail) {
     return { decision: 'denied-out-of-scope', reason: 'Only the crew owner can approve this change.', card };
   }
-  if (opts.now > Date.parse(card.expiresAt)) {
+  const expiresMs = Date.parse(card.expiresAt);
+  if (!Number.isFinite(expiresMs) || opts.now >= expiresMs) {
     return { decision: 'denied-expired', reason: 'The approval request expired.', card: { ...card, status: 'expired' } };
   }
   if (opts.providedPlanSha256 !== card.planSha256) {

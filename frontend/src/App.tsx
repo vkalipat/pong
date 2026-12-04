@@ -93,11 +93,19 @@ function CockpitShell() {
   );
 }
 
+function getSafeLocalStorage(): Storage | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 export function App() {
   const controllerRef = useRef<CockpitController | null>(null);
   if (!controllerRef.current) {
-    const storage = typeof window !== 'undefined' ? window.localStorage : undefined;
-    controllerRef.current = createCockpitController({ storage });
+    controllerRef.current = createCockpitController({ storage: getSafeLocalStorage() });
   }
   const controller = controllerRef.current;
 

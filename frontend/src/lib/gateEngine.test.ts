@@ -169,13 +169,33 @@ describe('step-up approval', () => {
     expect(approveAndApplyStepUp(card, { ...approveOpts(card), approverEmail: 'other@example.com' }).decision).toBe('denied-out-of-scope');
   });
 
-  it('accepts at exactly 300s and refuses after', async () => {
+  it('accepts before 300s and refuses at or after expiry or with invalid expiry', async () => {
     const card = await heldCard();
-    expect(approveAndApplyStepUp(card, { ...approveOpts(card), now: NOW + STEP_UP_TTL_MS }).decision).toBe('step-up-approved');
-    const late = approveAndApplyStepUp(card, { ...approveOpts(card), now: NOW + STEP_UP_TTL_MS + 1 });
-    expect(late.decision).toBe('denied-expired');
-    expect(late.card.status).toBe('expired');
-    expect(approveAndApplyStepUp(late.card, approveOpts(card)).decision).toBe('denied-replay');
+    expect(approveAndApplyStepUp(card, { ...approveOpts(card), now: NOW + STEP_UP_TTL_MS - 1 }).decision).toBe('step-up-approved');
+    const atExpiry = approveAndApplyStepUp(card, { ...approveOpts(card), now: NOW + STEP_UP_TTL_MS });
+    expect(atExpiry.decision).toBe('denied-expired');
+    expect(atExpiry.card.status).toBe('expired');
+    expect(approveAndApplyStepUp(atExpiry.card, approveOpts(card)).decision).toBe('denied-replay');
+    const badExpiry = approveAndApplyStepUp({ ...card, expiresAt: 'not-a-date' }, approveOpts(card));
+    expect(badExpiry.decision).toBe('denied-expired');
+  });
+
+  it('denies a known write tool masquerading as a read', async () => {
+    const res = await evaluateToolCall(
+      {
+        sessionId: 's1',
+        crewId: 'c1',
+        crewName: 'Demo',
+        ownerEmail: 'owner@pingidentity.com',
+        tool: 'apply_tenant_description',
+        kind: 'read',
+        allowedEnvironment: 'bank-demo',
+        allowedTools: DEMO_WORKER_TOOLS,
+        summary: 'Attempted kind mismatch',
+      },
+      NOW,
+    );
+    expect(res.decision).toBe('denied-out-of-scope');
   });
 
   it('denies once and then refuses approval of the denied card', async () => {

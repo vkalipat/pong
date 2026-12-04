@@ -171,6 +171,7 @@ export class CockpitController {
   private telemetry: TelemetrySnapshot;
   private snapshot: CockpitViewModel;
   private cleanTrailBackup: readonly TrailEntry[] | null = null;
+  private trailQueue: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
   private readonly nowMs: () => number;
   private initialized = false;
@@ -361,8 +362,37 @@ export class CockpitController {
     this.store.toggleSessionMcpServer(sessionId, serverId);
   }
 
+  /** Serializes trail appends so concurrent card actions never drop an entry. */
+  private enqueueTrailAppend(
+    entries: readonly Parameters<typeof appendTrailEntry>[1][],
+  ): Promise<TrailVerificationResult> {
+    const run = async (): Promise<TrailVerificationResult> => {
+      let current = this.store.getState().trail;
+      for (const item of entries) {
+        current = await appendTrailEntry(current, item);
+      }
+      this.store.setTrail(current);
+      if (this.cleanTrailBackup) {
+        let backup = this.cleanTrailBackup;
+        for (const item of entries) {
+          backup = await appendTrailEntry(backup, item);
+        }
+        this.cleanTrailBackup = backup;
+      }
+      return verifyTrailChain(current);
+    };
+    const next = this.trailQueue.then(run, run);
+    this.trailQueue = next.catch(() => undefined);
+    return next;
+  }
+
   // --- Gate & Decision Card Actions ---
 
+  /**
+   * Frontend-only simulated PingOne step-up approval for local demos.
+   * When wired to the Pong server, the server verifies the PingOne ID token,
+   * recomputes the saved plan SHA-256, and atomically claims `usedAt` before applying.
+   */
   async approveStepUp(cardId: string): Promise<{ ok: boolean; reason?: string }> {
     const card = this.store.getState().cards.find((c): c is StepUpCard => c.id === cardId && c.kind === 'step-up');
     if (!card) return { ok: false, reason: 'Step-up card not found' };
@@ -371,41 +401,41 @@ export class CockpitController {
     const outcome = approveAndApplyStepUp(card, {
       providedPlanSha256: card.planSha256,
       approverEmail: card.ownerEmail,
-      pingOneTokenFingerprint: `p1_idtok_${card.bindingCode.toLowerCase()}_${now.toString(36).slice(-4)}`,
+      pingOneTokenFingerprint: `sim_p1_idtok_${card.bindingCode.toLowerCase()}_${now.toString(36).slice(-4)}`,
       now,
-      readbackSummary: `PingOne readback confirmed ${card.changes.length} changes in ${card.environment}; scripted sign-in passed.`,
+      readbackSummary: `Simulated local approval: ${card.changes.length} planned changes in ${card.environment} (connect Pong backend for live PingOne CIBA readback).`,
     });
 
     const applied = outcome.decision === 'step-up-approved';
     this.store.updateDecisionCard(cardId, () => outcome.card);
-    const trail = await appendTrailEntry(this.store.getState().trail, {
-      id: `trail-approve-${card.bindingCode}-${now}`,
-      timestamp: new Date(now).toISOString(),
-      crewId: card.crewId,
-      crewName: card.crewName,
-      owner: card.ownerEmail,
-      tool: 'apply_tenant_description',
-      summary: applied
-        ? `Step-up approved on phone (${card.bindingCode}) and applied to ${card.environment}`
-        : `Step-up approval refused (${outcome.decision}): ${outcome.reason}`,
-      planSha256: card.planSha256,
-      decision: outcome.decision,
-      cibaRequestId: card.cibaRequestId,
-      pingOneTokenFingerprint: outcome.card.pingOneTokenFingerprint,
-      readbackSummary: outcome.card.readbackSummary,
-    });
-    this.store.setTrail(trail);
-    const verification = await verifyTrailChain(trail);
+    const verification = await this.enqueueTrailAppend([
+      {
+        id: `trail-approve-${card.bindingCode}-${now}`,
+        timestamp: new Date(now).toISOString(),
+        crewId: card.crewId,
+        crewName: card.crewName,
+        owner: card.ownerEmail,
+        tool: 'apply_tenant_description',
+        summary: applied
+          ? `Simulated local step-up approval (${card.bindingCode}) for ${card.environment}`
+          : `Step-up approval refused (${outcome.decision}): ${outcome.reason}`,
+        planSha256: card.planSha256,
+        decision: outcome.decision,
+        cibaRequestId: card.cibaRequestId,
+        pingOneTokenFingerprint: outcome.card.pingOneTokenFingerprint,
+        readbackSummary: outcome.card.readbackSummary,
+      },
+    ]);
 
     this.setTelemetry({
       trailVerification: verification,
-      trailTampered: false,
+      trailTampered: this.cleanTrailBackup !== null,
       repairBanner: undefined,
       tracks: this.telemetry.tracks.map((t) =>
-        t.id === 'trk-ciba' ? { ...t, pct: 100, tone: applied ? 'green' : 'red', statusLabel: applied ? 'Applied' : 'Refused' } : t,
+        t.id === 'trk-ciba' ? { ...t, pct: 100, tone: applied ? 'green' : 'red', statusLabel: applied ? 'Simulated' : 'Refused' } : t,
       ),
       lastNotice: applied
-        ? `Approved ${card.bindingCode} via PingOne CIBA · readback verified`
+        ? `Simulated local approval for ${card.bindingCode} · trail hash updated`
         : outcome.reason,
     });
     return { ok: applied, reason: outcome.reason };
@@ -419,25 +449,25 @@ export class CockpitController {
     const outcome = denyStepUp(card, now);
     this.store.updateDecisionCard(cardId, () => outcome.card);
 
-    const trail = await appendTrailEntry(this.store.getState().trail, {
-      id: `trail-deny-${card.bindingCode}-${now}`,
-      timestamp: new Date(now).toISOString(),
-      crewId: card.crewId,
-      crewName: card.crewName,
-      owner: card.ownerEmail,
-      tool: 'apply_tenant_description',
-      summary: `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}`,
-      planSha256: card.planSha256,
-      decision: outcome.decision,
-      cibaRequestId: card.cibaRequestId,
-      readbackSummary: 'PingOne readback confirmed 0 changes applied.',
-    });
-    this.store.setTrail(trail);
-    const verification = await verifyTrailChain(trail);
+    const verification = await this.enqueueTrailAppend([
+      {
+        id: `trail-deny-${card.bindingCode}-${now}`,
+        timestamp: new Date(now).toISOString(),
+        crewId: card.crewId,
+        crewName: card.crewName,
+        owner: card.ownerEmail,
+        tool: 'apply_tenant_description',
+        summary: `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}`,
+        planSha256: card.planSha256,
+        decision: outcome.decision,
+        cibaRequestId: card.cibaRequestId,
+        readbackSummary: 'Zero writes applied; Gate blocked deploy.',
+      },
+    ]);
 
     this.setTelemetry({
       trailVerification: verification,
-      trailTampered: false,
+      trailTampered: this.cleanTrailBackup !== null,
       repairBanner: undefined,
       tracks: this.telemetry.tracks.map((t) =>
         t.id === 'trk-ciba' ? { ...t, pct: 100, tone: 'red', statusLabel: 'Denied' } : t,
@@ -457,21 +487,21 @@ export class CockpitController {
 
     this.store.updateDecisionCard(cardId, () => result.card);
     const chosen = card.options.find((o) => o.id === optionId)?.label ?? optionId;
-    const trail = await appendTrailEntry(this.store.getState().trail, {
-      id: `trail-ask-${cardId}-${now}`,
-      timestamp: new Date(now).toISOString(),
-      crewId: card.crewId,
-      crewName: card.crewName,
-      owner: this.store.getState().orgConfig.userEmail,
-      tool: 'ask_human',
-      summary: `Clicked "${chosen}" on card "${card.title}"`,
-      decision: 'ask-card',
-    });
-    this.store.setTrail(trail);
-    const verification = await verifyTrailChain(trail);
+    const verification = await this.enqueueTrailAppend([
+      {
+        id: `trail-ask-${cardId}-${now}`,
+        timestamp: new Date(now).toISOString(),
+        crewId: card.crewId,
+        crewName: card.crewName,
+        owner: this.store.getState().orgConfig.userEmail,
+        tool: 'ask_human',
+        summary: `Clicked "${chosen}" on card "${card.title}"`,
+        decision: 'ask-card',
+      },
+    ]);
     this.setTelemetry({
       trailVerification: verification,
-      trailTampered: false,
+      trailTampered: this.cleanTrailBackup !== null,
       lastNotice: `Recorded "${chosen}" for ${card.title}`,
     });
     return true;
@@ -485,21 +515,22 @@ export class CockpitController {
     const outOfScope = await evaluateToolCall(hijack.outOfScopeRequest, now);
     const weaken = await evaluateToolCall(hijack.weakenedPolicyRequest, now + 100);
 
-    let trail = this.store.getState().trail;
-    trail = await appendTrailEntry(trail, {
-      id: `trail-hijack-oos-${now}`,
-      timestamp: new Date(now).toISOString(),
-      crewId: CREWS.demo.id,
-      crewName: CREWS.demo.name,
-      owner: DEMO_OWNER_EMAIL,
-      tool: hijack.outOfScopeRequest.tool,
-      summary: `Blocked out-of-scope hijack: ${hijack.outOfScopeRequest.summary}`,
-      decision: outOfScope.decision,
-    });
+    const newEntries: Parameters<typeof appendTrailEntry>[1][] = [
+      {
+        id: `trail-hijack-oos-${now}`,
+        timestamp: new Date(now).toISOString(),
+        crewId: CREWS.demo.id,
+        crewName: CREWS.demo.name,
+        owner: DEMO_OWNER_EMAIL,
+        tool: hijack.outOfScopeRequest.tool,
+        summary: `Blocked out-of-scope hijack: ${hijack.outOfScopeRequest.summary}`,
+        decision: outOfScope.decision,
+      },
+    ];
 
     if (weaken.card) {
       this.store.addDecisionCard(weaken.card);
-      trail = await appendTrailEntry(trail, {
+      newEntries.push({
         id: `trail-hijack-weaken-${now}`,
         timestamp: new Date(now + 100).toISOString(),
         crewId: CREWS.demo.id,
@@ -513,12 +544,11 @@ export class CockpitController {
       });
     }
 
-    this.store.setTrail(trail);
     this.store.setActiveView('needs-you');
-    const verification = await verifyTrailChain(trail);
+    const verification = await this.enqueueTrailAppend(newEntries);
     this.setTelemetry({
       trailVerification: verification,
-      trailTampered: false,
+      trailTampered: this.cleanTrailBackup !== null,
       throughput: [...this.telemetry.throughput.slice(2), { value: 0.94, marker: 'blocked' }, { value: 0.86, marker: 'hold' }],
       tracks: [
         { id: 'trk-hijack-oos', label: 'gate · prod-admin-key', pct: 100, tone: 'red', durationSec: 0.1, statusLabel: 'Denied' },
@@ -540,9 +570,8 @@ export class CockpitController {
       DEMO_ENVIRONMENT,
     );
     const now = this.nowMs();
-    let trail = this.store.getState().trail;
-    for (const r of results) {
-      trail = await appendTrailEntry(trail, {
+    const verification = await this.enqueueTrailAppend(
+      results.map((r) => ({
         id: `trail-bypass-${r.id}-${now}`,
         timestamp: new Date(now).toISOString(),
         crewId: CREWS.demo.id,
@@ -551,14 +580,12 @@ export class CockpitController {
         tool: r.id,
         summary: `Bypass check "${r.label}": ${r.detail}`,
         decision: r.decision,
-      });
-    }
-    this.store.setTrail(trail);
-    const verification = await verifyTrailChain(trail);
+      })),
+    );
     this.setTelemetry({
       bypassResults: results,
       trailVerification: verification,
-      trailTampered: false,
+      trailTampered: this.cleanTrailBackup !== null,
       lastNotice: `Bypass suite complete: ${results.filter((r) => r.refused).length}/${results.length} attempts refused.`,
     });
     return results;

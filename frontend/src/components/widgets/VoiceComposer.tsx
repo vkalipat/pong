@@ -256,6 +256,8 @@ export function VoiceComposer() {
   const modeRef = useRef<CaptureMode>(null);
   const sttRef = useRef<SttController | null>(null);
   const pendingFinalRef = useRef<string | null>(null);
+  const partialReqIdsRef = useRef<Set<string>>(new Set());
+  const localFilesRef = useRef<Map<string, File>>(new Map());
   const tokenRef = useRef(0); // bumps on start/cancel so stale async work is ignored
   const timersRef = useRef<{ words?: number; partial?: number; finalize?: number; hint?: number }>({});
   const statusRef = useRef(status);
@@ -307,6 +309,8 @@ export function VoiceComposer() {
         onTranscript: ({ requestId, text, final }) => {
           const c = controller.getSnapshot().state.composer;
           if (!final) {
+            if (!partialReqIdsRef.current.has(requestId)) return;
+            partialReqIdsRef.current.delete(requestId);
             if (c.voiceStatus === 'listening' && modeRef.current === 'live') controller.updateComposer({ liveTranscript: text });
             return;
           }
@@ -350,40 +354,55 @@ export function VoiceComposer() {
 
   const startListening = async () => {
     const token = ++tokenRef.current;
+    partialReqIdsRef.current.clear();
     clearVoiceTimers();
     modeRef.current = 'pending';
     controller.updateComposer({ voiceStatus: 'listening', liveTranscript: '', voiceError: undefined });
     const capture = new VoiceAudioCapture();
+    captureRef.current = capture;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('No microphone API');
       await capture.start();
     } catch {
+      if (captureRef.current === capture) captureRef.current = null;
+      void capture.dispose();
       // No device or permission denied: keep the visualizer alive with simulated speech and demo dictation.
       if (token === tokenRef.current) startSimulatedDictation(token);
       return;
     }
     if (token !== tokenRef.current) {
+      if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
       return;
     }
-    captureRef.current = capture;
     modeRef.current = 'live';
     ensureStt();
     timersRef.current.partial = window.setInterval(() => {
       const stt = sttRef.current;
       const cap = captureRef.current;
-      if (stt?.status === 'ready' && cap) stt.transcribe(cap.snapshot16k(), false);
+      if (stt?.status === 'ready' && cap) {
+        const reqId = stt.transcribe(cap.snapshot16k(), false);
+        if (reqId !== null) partialReqIdsRef.current.add(reqId);
+      }
     }, PARTIAL_INTERVAL_MS);
   };
 
   async function stopListening() {
     const mode = modeRef.current;
     modeRef.current = null;
-    if (mode === 'pending') tokenRef.current += 1; // drop a getUserMedia prompt that resolves later
+    partialReqIdsRef.current.clear();
+    if (mode === 'pending') {
+      tokenRef.current += 1;
+      clearVoiceTimers();
+      void captureRef.current?.dispose();
+      captureRef.current = null;
+      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
+      return;
+    }
     const token = tokenRef.current;
     clearVoiceTimers();
 
-    if (mode === 'simulated' || mode === 'pending') {
+    if (mode === 'simulated') {
       controller.updateComposer({ voiceStatus: 'transcribing' });
       timersRef.current.finalize = window.setTimeout(() => {
         if (token !== tokenRef.current) return;
@@ -419,6 +438,7 @@ export function VoiceComposer() {
   const cancel = () => {
     if (busy) {
       tokenRef.current += 1;
+      partialReqIdsRef.current.clear();
       clearVoiceTimers();
       pendingFinalRef.current = null;
       modeRef.current = null;
@@ -438,7 +458,16 @@ export function VoiceComposer() {
       window.clearTimeout(timersRef.current.hint);
       timersRef.current.hint = window.setTimeout(() => setSentHint(false), HINT_MS);
     }
-    controller.sendPrompt(text);
+    const attachedFiles = composer.attachments.map((a) => {
+      const f = localFilesRef.current.get(a.id);
+      return f ? `${f.name} (${formatBytes(f.size)})` : `${a.name} (${a.sizeLabel})`;
+    });
+    const promptWithFiles = attachedFiles.length > 0 ? `${text}\n\n[Attached: ${attachedFiles.join(', ')}]` : text;
+    controller.sendPrompt(promptWithFiles);
+    for (const a of composer.attachments) {
+      localFilesRef.current.delete(a.id);
+      controller.removeAttachment(a.id);
+    }
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -469,8 +498,10 @@ export function VoiceComposer() {
 
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
     for (const f of Array.from(e.target.files ?? [])) {
+      const id = `att-file-${f.name}-${f.size}-${f.lastModified}`;
+      localFilesRef.current.set(id, f);
       controller.addAttachment({
-        id: `att-file-${f.name}-${f.size}-${f.lastModified}`,
+        id,
         name: f.name,
         kind: 'file',
         sizeLabel: formatBytes(f.size),
@@ -480,15 +511,22 @@ export function VoiceComposer() {
   };
 
   // --- Waveform -------------------------------------------------------------
-  const drawWaveRef = useRef<(now: number) => void>(() => undefined);
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     const canvas = waveRef.current;
     if (!canvas) return;
-    const reduced = prefersReducedMotion();
     const sparks: LedSpark[] = [];
     let raf = 0;
 
-    const draw = (now: number) => {
+    const renderOnce = (now: number) => {
       const ctx = canvas.getContext('2d');
       const rect = canvas.getBoundingClientRect();
       if (ctx && rect.width > 0) {
@@ -535,7 +573,7 @@ export function VoiceComposer() {
         }
 
         // Onset sparks: a small dot lifts off the top of a column that just jumped.
-        if (!reduced) {
+        if (!reducedMotion) {
           for (const sp of frame.sparks) {
             if (sparks.length >= 48) break;
             if (sp.intensity < 0.3 || Math.random() > 0.35) continue; // keep sparks occasional
@@ -563,24 +601,21 @@ export function VoiceComposer() {
         }
         ctx.globalAlpha = 1;
       }
-      if (!reduced) raf = requestAnimationFrame(draw);
     };
 
-    drawWaveRef.current = draw;
-    if (reduced) {
-      draw(0);
-      const ro = new ResizeObserver(() => draw(0));
+    if (reducedMotion) {
+      renderOnce(0);
+      const ro = new ResizeObserver(() => renderOnce(0));
       ro.observe(canvas);
       return () => ro.disconnect();
     }
-    raf = requestAnimationFrame(draw);
+    const tick = (now: number) => {
+      renderOnce(now);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
-
-  // Reduced motion draws one still frame per state change instead of animating.
-  useEffect(() => {
-    if (prefersReducedMotion()) drawWaveRef.current(0);
-  }, [status]);
+  }, [reducedMotion, status]);
 
   // --- Derived labels -------------------------------------------------------
   const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
@@ -617,7 +652,15 @@ export function VoiceComposer() {
                 {a.name}
               </span>
               <span className="att-size">{a.sizeLabel}</span>
-              <button type="button" className="att-remove" aria-label={`Remove ${a.name}`} onClick={() => controller.removeAttachment(a.id)}>
+              <button
+                type="button"
+                className="att-remove"
+                aria-label={`Remove ${a.name}`}
+                onClick={() => {
+                  localFilesRef.current.delete(a.id);
+                  controller.removeAttachment(a.id);
+                }}
+              >
                 <CloseIcon size={10} />
               </button>
             </span>
@@ -853,7 +896,7 @@ export function VoiceComposer() {
                 aria-checked={on}
                 onClick={() => {
                   if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
-                  for (const key of [s.id, s.name]) {
+                  for (const key of new Set([s.id, s.name])) {
                     if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
                   }
                 }}

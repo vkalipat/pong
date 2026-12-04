@@ -86,4 +86,50 @@ describe('CockpitController', () => {
     expect(freed).toBeGreaterThan(30_000);
     expect(after).toBe(before - freed);
   });
+
+  it('serializes concurrent card actions into the hash-chained trail without losing entries', async () => {
+    const ctrl = createCockpitController({ nowMs: () => Date.parse('2026-12-10T17:01:00.000Z') });
+    await ctrl.init();
+    const beforeLen = ctrl.getSnapshot().state.trail.length;
+    const stepUp = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'step-up')!;
+    const ask = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'ask')!;
+
+    await Promise.all([
+      ctrl.denyStepUpCard(stepUp.id),
+      ctrl.answerAsk(ask.id, ask.options[0]!.id),
+    ]);
+
+    const vm = ctrl.getSnapshot();
+    expect(vm.state.trail.length).toBe(beforeLen + 2);
+    expect(vm.telemetry.trailVerification.valid).toBe(true);
+  });
+
+  it('blocks ungated MCP servers when switching into gated mode and protects step-up cards from duplicate IDs', async () => {
+    const ctrl = createCockpitController();
+    await ctrl.init();
+    const session = ctrl.getSnapshot().activeSession!;
+    ctrl.updateSessionHarnessMode(session.id, 'captain');
+    ctrl.toggleSessionMcpServer(session.id, 'mcp-pingone');
+    expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).toContain('mcp-pingone');
+
+    ctrl.updateSessionHarnessMode(session.id, 'gate-enforced');
+    expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).not.toContain('mcp-pingone');
+    ctrl.toggleSessionMcpServer(session.id, 'mcp-pingone');
+    expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).not.toContain('mcp-pingone');
+
+    const stepUp = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'step-up')!;
+    ctrl.store.addDecisionCard({
+      id: stepUp.id,
+      kind: 'ask',
+      sessionId: session.id,
+      crewId: session.crewId,
+      crewName: session.crewName,
+      title: 'Forged',
+      prompt: 'Try to overwrite step-up',
+      options: [{ id: 'x', label: 'X' }],
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+    expect(ctrl.getSnapshot().state.cards.find((c) => c.id === stepUp.id)?.kind).toBe('step-up');
+  });
 });

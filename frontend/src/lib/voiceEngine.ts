@@ -296,6 +296,7 @@ export class VoiceAudioCapture {
   private chunks: Float32Array[] = [];
   private sampleCount = 0;
   private starting: Promise<void> | null = null;
+  private startGen = 0;
 
   constructor(deps: VoiceAudioCaptureDeps = {}) {
     this.deps = deps;
@@ -308,18 +309,25 @@ export class VoiceAudioCapture {
   /** Idempotent: a second call while starting or running resolves with the first. */
   start(): Promise<void> {
     if (this.context) return Promise.resolve();
-    this.starting ??= this.open().finally(() => {
-      this.starting = null;
-    });
+    if (!this.starting) {
+      const gen = ++this.startGen;
+      this.starting = this.open(gen).finally(() => {
+        this.starting = null;
+      });
+    }
     return this.starting;
   }
 
-  private async open(): Promise<void> {
+  private async open(gen: number): Promise<void> {
     const getUserMedia =
       this.deps.getUserMedia ?? ((c: MediaStreamConstraints) => navigator.mediaDevices.getUserMedia(c));
     const stream = await getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    if (gen !== this.startGen) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
     const context = this.deps.createAudioContext?.() ?? new AudioContext();
     try {
       const source = context.createMediaStreamSource(stream);
@@ -333,6 +341,11 @@ export class VoiceAudioCapture {
         await context.audioWorklet.addModule(moduleUrl);
       } finally {
         URL.revokeObjectURL(moduleUrl);
+      }
+      if (gen !== this.startGen) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (context.state !== 'closed') await context.close();
+        return;
       }
       const tap = new AudioWorkletNode(context, PCM_TAP_NAME, {
         numberOfInputs: 1,
@@ -392,6 +405,7 @@ export class VoiceAudioCapture {
   }
 
   async dispose(): Promise<void> {
+    this.startGen += 1;
     const { context, stream } = this;
     this.context = null;
     this.stream = null;

@@ -203,6 +203,10 @@ export class CockpitStore {
 
     const timestamp = this.now();
     const role = input.role ?? 'worker';
+    const harnessMode = input.harnessMode ?? (role === 'captain' ? 'captain' : 'gate-enforced');
+    const rawMcp =
+      input.enabledMcpServers ?? s.orgConfig.importedSetup.mcpServers.filter((m) => m.enabled).map((m) => m.id);
+    const enabledMcpServers = this.filterMcpForMode(rawMcp, harnessMode, s.orgConfig);
     const session: AgentSession = {
       id,
       name: input.name,
@@ -216,9 +220,8 @@ export class CockpitStore {
       slackHandle: handle,
       model: input.model ?? s.orgConfig.defaultModel,
       thinkingEffort: input.thinkingEffort ?? 'high',
-      harnessMode: input.harnessMode ?? (role === 'captain' ? 'captain' : 'gate-enforced'),
-      enabledMcpServers:
-        input.enabledMcpServers ?? s.orgConfig.importedSetup.mcpServers.filter((m) => m.enabled).map((m) => m.id),
+      harnessMode,
+      enabledMcpServers,
       allowedTools: input.allowedTools ?? [],
       ...(input.parentSessionId !== undefined && { parentSessionId: input.parentSessionId }),
       messages: [],
@@ -272,18 +275,22 @@ export class CockpitStore {
   }
 
   updateSessionHarnessMode(sessionId: string, harnessMode: AgentHarnessMode): void {
-    this.patchSession(sessionId, { harnessMode });
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const enabledMcpServers = this.filterMcpForMode(session.enabledMcpServers, harnessMode, this.state.orgConfig);
+    this.patchSession(sessionId, { harnessMode, enabledMcpServers });
   }
 
   toggleSessionMcpServer(sessionId: string, serverId: string): void {
     const session = this.state.sessions.find((s) => s.id === sessionId);
     if (!session) return;
     const isEnabling = !session.enabledMcpServers.includes(serverId);
+    const registered = this.state.orgConfig.importedSetup.mcpServers;
     if (isEnabling && (session.harnessMode === 'gate-enforced' || session.harnessMode === 'worker')) {
-      const server = this.state.orgConfig.importedSetup.mcpServers.find(
-        (m) => m.id === serverId || m.name === serverId,
-      );
-      if (server && !server.gatedByPingOne) return;
+      if (registered.length > 0) {
+        const server = registered.find((m) => m.id === serverId || m.name === serverId);
+        if (!server || !server.gatedByPingOne) return;
+      }
     }
     const enabled = isEnabling
       ? [...session.enabledMcpServers, serverId]
@@ -299,11 +306,17 @@ export class CockpitStore {
 
   // --- cards and trail ------------------------------------------------------
 
-  /** Adds a card, or replaces the card with the same id. */
+  /** Adds a card. Never allows overwriting a gate step-up card or reopening a resolved card. */
   addDecisionCard(card: DecisionCard): void {
     const cards = this.state.cards;
     const i = cards.findIndex((c) => c.id === card.id);
-    this.setState({ cards: i === -1 ? [...cards, card] : cards.map((c, j) => (j === i ? card : c)) });
+    if (i !== -1) {
+      const existing = cards[i]!;
+      if (existing.kind === 'step-up' || existing.status !== 'pending' || existing.kind !== card.kind) return;
+      // Duplicate delivery of an already-pending card is idempotent.
+      return;
+    }
+    this.setState({ cards: [...cards, card] });
   }
 
   updateDecisionCard(cardId: string, updater: (card: DecisionCard) => DecisionCard): void {
@@ -336,7 +349,12 @@ export class CockpitStore {
   // --- org and Slack --------------------------------------------------------
 
   updateOrgConfig(patch: Partial<AnthropicOrgConfig>): void {
-    this.setState({ orgConfig: { ...this.state.orgConfig, ...patch } });
+    const nextOrg = { ...this.state.orgConfig, ...patch };
+    const nextSessions = this.state.sessions.map((s) => {
+      const filtered = this.filterMcpForMode(s.enabledMcpServers, s.harnessMode, nextOrg);
+      return filtered.length === s.enabledMcpServers.length ? s : { ...s, enabledMcpServers: filtered };
+    });
+    this.setState({ orgConfig: nextOrg, sessions: nextSessions });
   }
 
   updateSlackWorkspace(patch: Partial<SlackWorkspaceConfig>): void {
@@ -364,6 +382,20 @@ export class CockpitStore {
   }
 
   // --- internals ------------------------------------------------------------
+
+  private filterMcpForMode(
+    serverIds: readonly string[],
+    mode: AgentHarnessMode,
+    orgConfig: AnthropicOrgConfig,
+  ): readonly string[] {
+    if (mode !== 'gate-enforced' && mode !== 'worker') return serverIds;
+    const registered = orgConfig.importedSetup.mcpServers;
+    if (registered.length === 0) return serverIds;
+    return serverIds.filter((id) => {
+      const server = registered.find((m) => m.id === id || m.name === id);
+      return Boolean(server?.gatedByPingOne);
+    });
+  }
 
   private patchSession(sessionId: string, patch: Partial<AgentSession>, extra: Partial<CockpitState> = {}): void {
     if (!this.state.sessions.some((s) => s.id === sessionId)) return;

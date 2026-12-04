@@ -16,37 +16,49 @@ env.allowLocalModels = true;
 env.localModelPath = LOCAL_MODELS_BASE_PATH;
 env.useBrowserCache = true;
 
-let transcriber: Promise<AutomaticSpeechRecognitionPipeline> | null = null;
+let activeAsr: AutomaticSpeechRecognitionPipeline | null = null;
+let loadSeq = 0;
 let queue: Promise<void> = Promise.resolve();
 
-async function load(modelId: Extract<SttWorkerRequest, { type: 'init' }>['modelId']) {
+async function loadModel(modelId: Extract<SttWorkerRequest, { type: 'init' }>['modelId'], seq: number) {
+  if (seq !== loadSeq) return;
   const local = await checkLocalModelInstalled(modelId);
+  if (seq !== loadSeq) return;
   env.allowRemoteModels = !local;
   const onProgress = (info: ProgressInfo) => {
+    if (seq !== loadSeq) return;
     if (info.status === 'progress_total') {
       post({ type: 'progress', modelId, local, progress: info.progress });
     } else if (info.status === 'progress' && !local) {
       post({ type: 'progress', modelId, local, progress: info.progress, file: info.file });
     }
   };
+  const previous = activeAsr;
+  activeAsr = null;
+  if (previous) {
+    await previous.dispose().catch(() => undefined);
+  }
   const asr = (await pipeline('automatic-speech-recognition', modelId, {
     dtype: 'q8', // the *_quantized.onnx files install-voice-model.mjs downloads
     device: 'wasm',
     local_files_only: local,
     progress_callback: onProgress,
   })) as AutomaticSpeechRecognitionPipeline;
+  if (seq !== loadSeq) {
+    await asr.dispose().catch(() => undefined);
+    return;
+  }
+  activeAsr = asr;
   post({ type: 'ready', modelId, local });
-  return asr;
 }
 
 async function transcribe(request: Extract<SttWorkerRequest, { type: 'transcribe' }>) {
-  if (!transcriber) {
+  if (!activeAsr) {
     post({ type: 'error', requestId: request.requestId, message: 'Voice model not initialised' });
     return;
   }
   try {
-    const asr = await transcriber;
-    const output = await asr(request.audio);
+    const output = await activeAsr(request.audio);
     const text = (Array.isArray(output) ? output.map((o) => o.text).join(' ') : output.text).trim();
     post({ type: request.final ? 'final' : 'partial', requestId: request.requestId, text });
   } catch (error) {
@@ -58,20 +70,22 @@ scope.onmessage = (event: MessageEvent<SttWorkerRequest>) => {
   const message = event.data;
   switch (message.type) {
     case 'init': {
-      const previous = transcriber;
-      transcriber = load(message.modelId);
-      transcriber.catch((error: unknown) => post({ type: 'error', message: errorMessage(error) }));
-      void previous?.then((asr) => asr.dispose()).catch(() => undefined);
+      const seq = ++loadSeq;
+      queue = queue.then(() => loadModel(message.modelId, seq).catch((error: unknown) => {
+        if (seq === loadSeq) post({ type: 'error', message: errorMessage(error) });
+      }));
       break;
     }
     case 'transcribe':
-      // The ONNX session is not re-entrant, so requests run one at a time in arrival order.
       queue = queue.then(() => transcribe(message));
       break;
     case 'dispose': {
-      const current = transcriber;
-      transcriber = null;
-      void current?.then((asr) => asr.dispose()).catch(() => undefined);
+      loadSeq += 1;
+      queue = queue.then(async () => {
+        const current = activeAsr;
+        activeAsr = null;
+        if (current) await current.dispose().catch(() => undefined);
+      });
       break;
     }
   }

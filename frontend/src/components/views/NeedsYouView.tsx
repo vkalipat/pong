@@ -272,7 +272,17 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
               </div>
             </div>
             <div className="action-row">
-              <button className="btn-approve" type="button" disabled={busy} onClick={onApprove}>Approve</button>
+              <button
+                className="btn-approve"
+                type="button"
+                disabled={busy || remaining <= 0}
+                onClick={() => {
+                  if (Date.parse(card.expiresAt) <= Date.now()) return;
+                  onApprove();
+                }}
+              >
+                Approve
+              </button>
               <button className="btn-deny" type="button" disabled={busy} onClick={onDeny}>Deny</button>
             </div>
           </div>
