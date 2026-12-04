@@ -210,8 +210,9 @@ export function OrgSetupModal({ onClose }: { onClose: () => void }) {
         <div className="section-title">Gate security posture</div>
         <div className="badge-row">
           {posture.map((p) => (
-            <span key={p.label} className={`check-badge mono ${p.ok ? 'ok' : 'err'}`}>
-              {p.ok ? '✓' : '✕'} {p.label}
+            <span key={p.label} className={`check-badge ${p.ok ? 'ok' : 'err'}`}>
+              <span aria-hidden="true">{p.ok ? '✓' : '✕'}</span>
+              <span className="mono">{p.label}</span>
             </span>
           ))}
         </div>

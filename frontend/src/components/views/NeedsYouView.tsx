@@ -33,7 +33,7 @@ const CheckIcon = ({ color = 'currentColor' }: { color?: string }) => (
 );
 
 function formatRemaining(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000));
+  const total = Math.min(300, Math.max(0, Math.floor(ms / 1000)));
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
@@ -48,9 +48,12 @@ function useNow(active: boolean): number {
   return now;
 }
 
-/** Pending first; inside each group the active session's cards first, then newest first. */
+/** Pending step-up first, then active session ask cards, then other pending, then resolved. */
 function sortCards(cards: readonly DecisionCard[], activeSessionId: string): DecisionCard[] {
-  const rank = (c: DecisionCard) => (c.status === 'pending' ? 0 : 2) + (c.sessionId === activeSessionId ? 0 : 1);
+  const rank = (c: DecisionCard) =>
+    (c.status === 'pending' ? 0 : 4) +
+    (c.sessionId === activeSessionId ? 0 : 2) +
+    (c.kind === 'step-up' ? 0 : 1);
   return [...cards].sort((a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt));
 }
 

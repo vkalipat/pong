@@ -151,7 +151,7 @@ function toSession(seed: SessionSeed): AgentSession {
     model: seed.model,
     thinkingEffort: seed.model === 'claude-opus-5-5' ? 'high' : 'medium',
     harnessMode: seed.harnessMode,
-    enabledMcpServers: ['pong-gate'],
+    enabledMcpServers: ['mcp-pong-gate'],
     allowedTools: seed.allowedTools,
     ...(seed.parentSessionId ? { parentSessionId: seed.parentSessionId } : {}),
     messages: seed.messages,

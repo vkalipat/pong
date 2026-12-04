@@ -278,9 +278,16 @@ export class CockpitStore {
   toggleSessionMcpServer(sessionId: string, serverId: string): void {
     const session = this.state.sessions.find((s) => s.id === sessionId);
     if (!session) return;
-    const enabled = session.enabledMcpServers.includes(serverId)
-      ? session.enabledMcpServers.filter((id) => id !== serverId)
-      : [...session.enabledMcpServers, serverId];
+    const isEnabling = !session.enabledMcpServers.includes(serverId);
+    if (isEnabling && (session.harnessMode === 'gate-enforced' || session.harnessMode === 'worker')) {
+      const server = this.state.orgConfig.importedSetup.mcpServers.find(
+        (m) => m.id === serverId || m.name === serverId,
+      );
+      if (server && !server.gatedByPingOne) return;
+    }
+    const enabled = isEnabling
+      ? [...session.enabledMcpServers, serverId]
+      : session.enabledMcpServers.filter((id) => id !== serverId);
     this.patchSession(sessionId, { enabledMcpServers: enabled });
   }
 
@@ -330,6 +337,10 @@ export class CockpitStore {
 
   updateOrgConfig(patch: Partial<AnthropicOrgConfig>): void {
     this.setState({ orgConfig: { ...this.state.orgConfig, ...patch } });
+  }
+
+  updateSlackWorkspace(patch: Partial<SlackWorkspaceConfig>): void {
+    this.setState({ slackWorkspace: { ...this.state.slackWorkspace, ...patch } });
   }
 
   /** Handle, slug and the PingOne gate requirement are fixed at creation and cannot be patched. */

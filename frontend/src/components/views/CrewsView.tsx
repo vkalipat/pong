@@ -49,7 +49,7 @@ export function CrewsView() {
             const bg = getHalftoneByIndex(s.backgroundIndex);
             return (
               <article key={s.id} className={`crew-tile${s.id === activeSessionId ? ' selected' : ''}`}>
-                <img className="scene-thumbnail" src={bg.src} alt={bg.description} loading="lazy" />
+                <img className="scene-thumbnail" src={bg.src} alt={bg.description} />
                 <div className="crew-tile-body">
                   <div className="crew-tile-head">
                     <div>

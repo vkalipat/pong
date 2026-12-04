@@ -264,6 +264,7 @@ export class CockpitController {
 
     // Replace store state cleanly via public methods & one hydrated store replacement
     this.store.updateOrgConfig(seed.orgConfig);
+    this.store.updateSlackWorkspace(seed.slackWorkspace);
     this.store.setTrail(trail);
     for (const card of cards) this.store.addDecisionCard(card);
 

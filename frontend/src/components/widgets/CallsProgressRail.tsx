@@ -36,13 +36,13 @@ function sampleAt(points: readonly ThroughputPoint[], t: number): number {
   return a + (b - a) * (pos - i);
 }
 
-function drawSparkline(canvas: HTMLCanvasElement, points: readonly ThroughputPoint[], pulse: number): void {
+function drawSparkline(canvas: HTMLCanvasElement, points: readonly ThroughputPoint[], pulse: number, hasBanner: boolean): void {
   const fit = fitCanvas(canvas);
   if (!fit) return;
   const { ctx, width, height } = fit;
   const cols = Math.floor(width / BAR_STEP);
   if (cols < 2) return;
-  const usable = height - 10;
+  const usable = Math.max(16, height - (hasBanner ? 24 : 10));
   const barHeight = (v: number) => Math.max(3, 3 + v * (usable - 3));
 
   // Bars: Juice palette (amber every 5th, yellow every 3rd, idle base), brightening toward the newest sample.
@@ -132,8 +132,9 @@ export function CallsProgressRail() {
     const hasMarkers = throughput.some((p) => p.marker);
     const animate = hasMarkers && !prefersReducedMotion();
     let raf = 0;
+    const hasBanner = Boolean(repairBanner);
     const frame = (now: number) => {
-      drawSparkline(canvas, throughput, animate ? 0.5 + 0.5 * Math.sin(now / 320) : 0);
+      drawSparkline(canvas, throughput, animate ? 0.5 + 0.5 * Math.sin(now / 320) : 0, hasBanner);
       if (animate) raf = requestAnimationFrame(frame);
     };
     frame(0);
@@ -145,7 +146,7 @@ export function CallsProgressRail() {
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [throughput]);
+  }, [throughput, repairBanner]);
 
   const bannerTone = repairBanner && /hijack|blocked|denied/i.test(repairBanner) ? 'red' : 'amber';
 

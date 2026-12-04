@@ -736,6 +736,8 @@ button.org-pill:hover { background: var(--ctrl-pill); }
 
 .field-input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   height: 34px;
   padding: 0 10px;
   background: var(--bg-composer);
@@ -746,6 +748,7 @@ button.org-pill:hover { background: var(--ctrl-pill); }
   font-size: 13px;
   outline: none;
   transition: border-color 150ms ease;
+  text-overflow: ellipsis;
 }
 .field-input.mono {
   font-family: var(--font-mono);
@@ -889,5 +892,34 @@ button.org-pill:hover { background: var(--ctrl-pill); }
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
+  }
+}
+
+/* Keep center workspace scrollable while pinning the audio-reactive Voice Composer above the fold */
+@media (min-width: 1025px) {
+  .center-col {
+    height: calc(100vh - 61px - 32px - 28px);
+    min-height: 680px;
+  }
+
+  .center-col > .conversation {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ctrl-pill) transparent;
+  }
+
+  .center-col > .conversation > * {
+    flex-shrink: 0;
+  }
+
+  .center-col > .composer-shell,
+  .center-col > .composer {
+    flex-shrink: 0;
+  }
+
+  .sidebar {
+    min-height: calc(100vh - 61px - 32px - 28px);
   }
 }
