@@ -6,6 +6,7 @@ import {
   getHalftoneByIndex,
 } from '../lib/halftoneAllocator';
 import { DEFAULT_LOCAL_VOICE_MODEL_ID } from '../lib/localSttClient';
+import { generateUniqueSlackHandle } from '../lib/slackIntegration';
 import type {
   AgentHarnessMode,
   AgentSession,
@@ -44,6 +45,7 @@ export interface CreateAgentSessionInput {
   readonly name: string;
   readonly id?: string;
   readonly role?: AgentSession['role'];
+  readonly status?: AgentSession['status'];
   readonly crewTemplate?: CrewTemplateId;
   readonly crewId?: string;
   readonly crewName?: string;
@@ -195,11 +197,9 @@ export class CockpitStore {
     if (s.sessions.some((session) => session.id === id)) throw new Error(`Session ${id} already exists`);
 
     const { assignments, index } = assignBackgroundForSession(s.backgroundAssignments, id, this.seedOffset);
-    const takenHandles = new Set([...s.sessions.map((x) => x.slackHandle), ...s.slackBindings.map((b) => b.handle)]);
-    const baseSlug = slugifyAgentName(input.name);
-    let slug = baseSlug;
-    for (let n = 2; takenHandles.has(`@pong-${slug}`); n += 1) slug = `${baseSlug}-${n}`;
-    const handle = `@pong-${slug}`;
+    const takenHandles = [...s.sessions.map((x) => x.slackHandle), ...s.slackBindings.map((b) => b.handle)];
+    const handle = generateUniqueSlackHandle(input.name, takenHandles);
+    const slug = handle.slice('@pong-'.length);
 
     const timestamp = this.now();
     const role = input.role ?? 'worker';
@@ -210,7 +210,7 @@ export class CockpitStore {
       crewId: input.crewId ?? id,
       crewName: input.crewName ?? input.name,
       crewTemplate: input.crewTemplate ?? 'custom',
-      status: 'idle',
+      status: input.status ?? 'idle',
       environment: input.environment ?? s.orgConfig.pingOneSandboxEnv,
       backgroundIndex: index,
       slackHandle: handle,

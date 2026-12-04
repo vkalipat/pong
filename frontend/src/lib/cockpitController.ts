@@ -275,6 +275,7 @@ export class CockpitController {
           id: s.id,
           name: s.name,
           role: s.role,
+          status: s.status,
           crewId: s.crewId,
           crewName: s.crewName,
           crewTemplate: s.crewTemplate,
