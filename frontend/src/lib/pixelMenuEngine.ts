@@ -19,10 +19,12 @@ export interface RectBox {
 export interface PixelTile {
   readonly col: number;
   readonly row: number;
-  readonly hx: number; // home X in overlay CSS px (4px grid)
-  readonly hy: number; // home Y in overlay CSS px (4px grid)
-  readonly sx: number; // hidden start X under anchor button in overlay CSS px (4px grid)
-  readonly sy: number; // hidden start Y under anchor button in overlay CSS px (4px grid)
+  readonly mx: number; // exact menu origin X in overlay CSS px (grid anchor)
+  readonly my: number; // exact menu origin Y in overlay CSS px (grid anchor)
+  readonly hx: number; // exact home X in overlay CSS px (mx + col * 4)
+  readonly hy: number; // exact home Y in overlay CSS px (my + row * 4)
+  readonly sx: number; // hidden start X under anchor button snapped to menu's 4px grid
+  readonly sy: number; // hidden start Y under anchor button snapped to menu's 4px grid
   readonly arcX: number; // mid-flight lateral scatter in CSS px
   readonly arcY: number; // mid-flight vertical scatter in CSS px
   readonly openDelay: number;
@@ -115,12 +117,15 @@ export function buildPixelTiles(
       const h3 = hash2d(col, row, 3);
       const h4 = hash2d(col, row, 4);
 
-      const hx = snapToGrid(mx + col * step, step);
-      const hy = snapToGrid(my + row * step, step);
+      // Anchor the 4px grid to the exact DOM menu origin (mx, my) so settled cells match the DOM with 0px shift.
+      const hx = mx + col * step;
+      const hy = my + row * step;
 
-      // Hide every tile inside the anchor button rect, snapped to the 4px grid.
-      const sx = snapToGrid(ax + 2 + h1 * Math.max(step, aw - step - 2), step);
-      const sy = snapToGrid(ay + 2 + h2 * Math.max(step, ah - step - 2), step);
+      // Hide every tile inside the anchor button rect, snapped to the menu's 4px grid.
+      const rawSx = ax + 2 + h1 * Math.max(step, aw - step - 2);
+      const rawSy = ay + 2 + h2 * Math.max(step, ah - step - 2);
+      const sx = mx + snapToGrid(rawSx - mx, step);
+      const sy = my + snapToGrid(rawSy - my, step);
 
       // Stagger wave radiates outward from the edge closest to the anchor button, with a center-led V shape.
       const dyNorm = rows <= 1 ? 0 : opensAbove ? (rows - 1 - row) / (rows - 1) : row / (rows - 1);
@@ -143,6 +148,8 @@ export function buildPixelTiles(
       tiles.push({
         col,
         row,
+        mx,
+        my,
         hx,
         hy,
         sx,
@@ -270,6 +277,25 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
       ctx.strokeStyle = '#5eead4';
       ctx.lineWidth = 1.5;
       ctx.stroke();
+    }
+    const idxEl = thumb.querySelector<HTMLElement>('.scene-thumb-index');
+    if (idxEl?.textContent) {
+      const ir = idxEl.getBoundingClientRect();
+      const ics = getComputedStyle(idxEl);
+      ctx.save();
+      ctx.font = `${ics.fontWeight || '500'} ${ics.fontSize || '10px'} ${ics.fontFamily || 'JetBrains Mono, monospace'}`;
+      ctx.fillStyle = ics.color || '#fafafa';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(idxEl.textContent, ir.left - menuRect.left, ir.top - menuRect.top + ir.height / 2);
+      ctx.restore();
+    }
+    const usedEl = thumb.querySelector<HTMLElement>('.scene-thumb-used');
+    if (usedEl) {
+      const ur = usedEl.getBoundingClientRect();
+      ctx.beginPath();
+      ctx.arc(ur.left - menuRect.left + ur.width / 2, ur.top - menuRect.top + ur.height / 2, Math.max(2, ur.width / 2), 0, Math.PI * 2);
+      ctx.fillStyle = getComputedStyle(usedEl).backgroundColor || '#2dd4bf';
+      ctx.fill();
     }
   }
 
@@ -411,11 +437,11 @@ export function drawPixelMenuFrame({
         continue;
       }
 
-      // In flight along strict 4px grid with luminous pixel glint
+      // In flight along strict 4px grid anchored at (t.mx, t.my) with luminous pixel glint
       const ease = 1 - (1 - p) ** 3;
       const scatter = Math.sin(p * Math.PI);
-      const gx = snapToGrid(t.sx + (t.hx - t.sx) * ease + t.arcX * scatter, step);
-      const gy = snapToGrid(t.sy + (t.hy - t.sy) * ease + t.arcY * scatter, step);
+      const gx = t.mx + snapToGrid(t.sx + (t.hx - t.sx) * ease + t.arcX * scatter - t.mx, step);
+      const gy = t.my + snapToGrid(t.sy + (t.hy - t.sy) * ease + t.arcY * scatter - t.my, step);
 
       if (p < 0.72) {
         ctx.globalAlpha = t.ink ? 1 : 0.78 + 0.2 * p;
@@ -465,8 +491,8 @@ export function drawPixelMenuFrame({
       // Shatter into bright luminous 4px pixels and fly back under the anchor button
       const ease = p * p * (3 - 2 * p);
       const scatter = Math.sin(p * Math.PI);
-      const gx = snapToGrid(t.hx + (t.sx - t.hx) * ease + t.arcX * 1.25 * scatter, step);
-      const gy = snapToGrid(t.hy + (t.sy - t.hy) * ease + t.arcY * 1.25 * scatter, step);
+      const gx = t.mx + snapToGrid(t.hx + (t.sx - t.hx) * ease + t.arcX * 1.25 * scatter - t.mx, step);
+      const gy = t.my + snapToGrid(t.hy + (t.sy - t.hy) * ease + t.arcY * 1.25 * scatter - t.my, step);
       const fadeOut = p > 0.84 ? (1 - p) / 0.16 : 1;
 
       ctx.globalAlpha = (t.ink ? 1 : 0.9) * fadeOut;

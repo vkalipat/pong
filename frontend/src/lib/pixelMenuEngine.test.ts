@@ -20,18 +20,23 @@ describe('pixelMenuEngine', () => {
     expect(snapToGrid(19)).toBe(20);
   });
 
-  it('parks every 4px tile underneath the anchor button on the 4px grid', () => {
-    const overlay = computeOverlayBounds(menuAbove, anchor);
-    const tiles = buildPixelTiles(menuAbove, anchor, overlay, { borderRadius: 8 });
+  it('anchors landed cells to exact menu origin with 4px motion steps and parks tiles under the anchor button', () => {
+    const offGridMenu = { left: 202, top: 342, width: 224, height: 248 };
+    const overlay = computeOverlayBounds(offGridMenu, anchor);
+    const tiles = buildPixelTiles(offGridMenu, anchor, overlay, { borderRadius: 8 });
     expect(tiles.length).toBeGreaterThan(2000);
 
+    const mx = offGridMenu.left - overlay.left;
+    const my = offGridMenu.top - overlay.top;
     const ax = anchor.left - overlay.left;
     const ay = anchor.top - overlay.top;
     for (const t of tiles) {
-      expect(t.sx % PIXEL_TILE_SIZE).toBe(0);
-      expect(t.sy % PIXEL_TILE_SIZE).toBe(0);
-      expect(t.hx % PIXEL_TILE_SIZE).toBe(0);
-      expect(t.hy % PIXEL_TILE_SIZE).toBe(0);
+      // Exact menu origin alignment (0px jump on handoff to real DOM)
+      expect(t.hx).toBe(mx + t.col * PIXEL_TILE_SIZE);
+      expect(t.hy).toBe(my + t.row * PIXEL_TILE_SIZE);
+      // Motion delta stays on the 4px grid relative to menu origin
+      expect((t.sx - t.mx) % PIXEL_TILE_SIZE).toBe(0);
+      expect((t.sy - t.my) % PIXEL_TILE_SIZE).toBe(0);
       expect(t.sx).toBeGreaterThanOrEqual(ax - PIXEL_TILE_SIZE);
       expect(t.sx).toBeLessThanOrEqual(ax + anchor.width + PIXEL_TILE_SIZE);
       expect(t.sy).toBeGreaterThanOrEqual(ay - PIXEL_TILE_SIZE);

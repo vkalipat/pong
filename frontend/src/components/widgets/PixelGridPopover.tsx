@@ -21,19 +21,39 @@ import {
   type PixelTile,
 } from '../../lib/pixelMenuEngine';
 
+type AnimPhase = 'idle' | 'opening' | 'open' | 'closing';
+
 interface ActiveAnim {
   readonly gen: number;
   readonly mode: 'open' | 'close';
   readonly bounds: PixelOverlayBounds;
+  readonly hostOffsetLeft: number;
+  readonly hostOffsetTop: number;
   readonly snapshot: MenuSnapshot;
   readonly tiles: readonly PixelTile[];
   readonly palette: readonly string[];
 }
 
-type AnimPhase = 'idle' | 'opening' | 'open' | 'closing';
-
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function moveFocusRelativeTo(anchor: HTMLElement | null, backwards: boolean): void {
+  if (!anchor) return;
+  const scope = anchor.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? document.body;
+  const all = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.closest('[inert]') && el.offsetParent !== null,
+  );
+  const idx = all.indexOf(anchor);
+  if (idx === -1) {
+    anchor.focus();
+    return;
+  }
+  const target = all[(idx + (backwards ? -1 : 1) + all.length) % all.length];
+  (target ?? anchor).focus();
+}
 
 export interface PixelGridPopoverProps {
   readonly open: boolean;
@@ -53,11 +73,28 @@ export interface PixelGridPopoverProps {
 }
 
 interface PlacedPos {
+  readonly cycleId: number;
   readonly left: number;
   readonly top?: number;
   readonly bottom?: number;
   readonly maxHeight: number;
   readonly minWidth?: number;
+}
+
+function posEqual(a: PlacedPos | null, b: PlacedPos): boolean {
+  if (!a) return false;
+  return (
+    a.cycleId === b.cycleId &&
+    a.left === b.left &&
+    a.top === b.top &&
+    a.bottom === b.bottom &&
+    a.maxHeight === b.maxHeight &&
+    a.minWidth === b.minWidth
+  );
+}
+
+function resolvePortalHost(anchor: HTMLElement | null): HTMLElement {
+  return anchor?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? document.body;
 }
 
 export function PixelGridPopover({
@@ -77,14 +114,20 @@ export function PixelGridPopover({
   const [mounted, setMounted] = useState(open);
   const [phase, setPhase] = useState<AnimPhase>(open ? 'opening' : 'idle');
   const [pos, setPos] = useState<PlacedPos | null>(null);
-  const [overlayBounds, setOverlayBounds] = useState<PixelOverlayBounds | null>(null);
+  const [overlayBounds, setOverlayBounds] = useState<(PixelOverlayBounds & { hostLeft: number; hostTop: number }) | null>(null);
+  const [animSeq, setAnimSeq] = useState(0);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const anchorRef = useRef<HTMLElement | null>(anchor);
   if (anchor) anchorRef.current = anchor;
 
-  // Keep latest children rendered during the 310ms close shatter
+  const portalHostRef = useRef<HTMLElement>(typeof document !== 'undefined' ? document.body : (null as unknown as HTMLElement));
+  if (open && anchor) {
+    portalHostRef.current = resolvePortalHost(anchor);
+  }
+
+  // Keep latest children rendered during the 380ms close shatter
   const cachedChildrenRef = useRef<ReactNode>(children);
   if (open) cachedChildrenRef.current = children;
 
@@ -93,9 +136,19 @@ export function PixelGridPopover({
 
   const animGenRef = useRef(0);
   const rafRef = useRef(0);
-  const prevOpenRef = useRef(false);
   const activeAnimRef = useRef<ActiveAnim | null>(null);
-  const [animSeq, setAnimSeq] = useState(0);
+  const prevStateRef = useRef<{ open: boolean; menuKey: string; anchor: HTMLElement | null }>({
+    open: false,
+    menuKey: '',
+    anchor: null,
+  });
+  const phaseRef = useRef<AnimPhase>(phase);
+  phaseRef.current = phase;
+  const posRef = useRef<PlacedPos | null>(pos);
+  posRef.current = pos;
+  const focusedOpenIdRef = useRef<number>(0);
+  const openCycleIdRef = useRef<number>(0);
+  const openAnimStartedCycleRef = useRef<number>(0);
 
   const stopAnim = () => {
     animGenRef.current += 1;
@@ -105,11 +158,31 @@ export function PixelGridPopover({
   };
 
   const launchAnim = (mode: 'open' | 'close', menuEl: HTMLElement, anchorEl: HTMLElement): boolean => {
-    const snapshot = captureMenuToHiddenCanvas(menuEl);
-    if (!snapshot) return false;
     const menuRect = menuEl.getBoundingClientRect();
     const anchorRect = anchorEl.getBoundingClientRect();
+    // Guard against offscreen/unmeasured rects (prevents oversized canvas allocation).
+    if (
+      menuRect.width < 4 ||
+      menuRect.height < 4 ||
+      menuRect.left < -1000 ||
+      menuRect.top < -1000 ||
+      anchorRect.width <= 0 ||
+      anchorRect.height <= 0
+    ) {
+      return false;
+    }
+    const snapshot = captureMenuToHiddenCanvas(menuEl);
+    if (!snapshot) return false;
+
     const bounds = computeOverlayBounds(menuRect, anchorRect);
+    if (bounds.width > 4096 || bounds.height > 4096) return false;
+
+    const host = portalHostRef.current;
+    const isModalHost = host && host !== document.body;
+    const hostRect = isModalHost ? host.getBoundingClientRect() : null;
+    const hostOffsetLeft = hostRect ? hostRect.left : 0;
+    const hostOffsetTop = hostRect ? hostRect.top : 0;
+
     const palette = resolvePixelAccentPalette();
     const tiles = buildPixelTiles(menuRect, anchorRect, bounds, {
       borderRadius: snapshot.borderRadius,
@@ -117,30 +190,46 @@ export function PixelGridPopover({
       inkMask: snapshot.inkMask,
     });
     const gen = ++animGenRef.current;
-    activeAnimRef.current = { gen, mode, bounds, snapshot, tiles, palette };
-    setOverlayBounds(bounds);
+    activeAnimRef.current = { gen, mode, bounds, hostOffsetLeft, hostOffsetTop, snapshot, tiles, palette };
+    setOverlayBounds({
+      ...bounds,
+      hostLeft: bounds.left - hostOffsetLeft,
+      hostTop: bounds.top - hostOffsetTop,
+    });
     setAnimSeq((s) => s + 1);
     return true;
   };
 
-  // Start / cancel animations when `open` or `menuKey` changes
-  useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
+  // Synchronous layout lifecycle for open/reopen/close (avoids useEffect vs useLayoutEffect placement race).
+  useLayoutEffect(() => {
+    const prev = prevStateRef.current;
+    const openingFresh = open && anchor && (!prev.open || prev.menuKey !== menuKey || prev.anchor !== anchor);
+    const closingNow = !open && prev.open;
+    prevStateRef.current = { open, menuKey, anchor };
 
-    if (open && anchor) {
+    if (openingFresh) {
       stopAnim();
+      openCycleIdRef.current += 1;
       setMounted(true);
-      setPos(null);
+      setOverlayBounds(null);
       setPhase(prefersReducedMotion() ? 'open' : 'opening');
       return;
     }
 
-    if (!open && wasOpen && mounted) {
+    if (closingNow && mounted) {
+      const wasStillOpening = phaseRef.current === 'opening';
       stopAnim();
       const menuEl = menuRef.current;
       const anchorEl = anchorRef.current;
-      if (prefersReducedMotion() || !menuEl || !anchorEl || !launchAnim('close', menuEl, anchorEl)) {
+      // Dismiss an interrupted reveal or unplaced menu immediately instead of flashing a full menu.
+      if (
+        wasStillOpening ||
+        !posRef.current ||
+        prefersReducedMotion() ||
+        !menuEl ||
+        !anchorEl ||
+        !launchAnim('close', menuEl, anchorEl)
+      ) {
         setPhase('idle');
         setOverlayBounds(null);
         setMounted(false);
@@ -148,53 +237,84 @@ export function PixelGridPopover({
       }
       setPhase('closing');
     }
-  }, [open, anchor, menuKey]);
+  }, [open, anchor, menuKey, mounted]);
 
   // Cleanup animation on unmount
   useEffect(() => () => stopAnim(), []);
 
-  // Measure and place menu cleanly inside viewport while open
+  // Measure and place menu cleanly inside its containing host (viewport or owning modal dialog)
   useLayoutEffect(() => {
     if (!open || !mounted || !anchor) return;
     const place = () => {
+      const menuEl = menuRef.current;
+      if (!menuEl) return;
+      const host = portalHostRef.current;
+      const isModalHost = host && host !== document.body;
+      const hostRect = isModalHost ? host.getBoundingClientRect() : null;
+      const containerLeft = hostRect ? hostRect.left : 0;
+      const containerTop = hostRect ? hostRect.top : 0;
+      const containerW = hostRect ? hostRect.width : window.innerWidth;
+      const containerH = hostRect ? hostRect.height : window.innerHeight;
+      const pad = 12;
+
       const a = anchor.getBoundingClientRect();
       const box = (clearanceSelector ? anchor.closest(clearanceSelector)?.getBoundingClientRect() : null) ?? a;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const measuredW = menuRef.current?.offsetWidth ?? 220;
+      const measuredW = menuEl.offsetWidth || 220;
       const minWidth = matchAnchorWidth ? Math.round(a.width) : undefined;
-      const width = Math.min(Math.max(measuredW, minWidth ?? 0), vw - 24);
-      const popHeight = menuRef.current?.offsetHeight ?? 200;
-      const rawLeft = align === 'right' ? a.right - width : a.left;
-      const left = Math.max(12, Math.min(rawLeft, vw - width - 12));
-      const spaceAbove = box.top - 16;
-      const spaceBelow = vh - box.bottom - 16;
+      const width = Math.min(Math.max(measuredW, minWidth ?? 0), Math.max(48, containerW - pad * 2));
+      const popHeight = menuEl.offsetHeight || 200;
+
+      const rawLeft = (align === 'right' ? a.right - width : a.left) - containerLeft;
+      const left = Math.round(Math.max(pad, Math.min(rawLeft, containerW - width - pad)));
+      const spaceAbove = Math.floor(box.top - containerTop - 16);
+      const spaceBelow = Math.floor(containerTop + containerH - box.bottom - 16);
 
       const placeAbove =
         preferredPlacement === 'above'
-          ? spaceAbove >= 110 || spaceAbove >= spaceBelow
+          ? spaceAbove >= 80 || spaceAbove >= spaceBelow
           : preferredPlacement === 'below'
-            ? spaceBelow < Math.min(popHeight, 160) && spaceAbove > spaceBelow
-            : spaceAbove >= Math.min(popHeight, 180) || spaceAbove >= spaceBelow;
+            ? spaceBelow < Math.min(popHeight, 140) && spaceAbove > spaceBelow
+            : spaceAbove >= Math.min(popHeight, 160) || spaceAbove >= spaceBelow;
 
-      if (placeAbove) {
-        setPos({ left, bottom: vh - box.top + 8, maxHeight: Math.max(120, Math.min(390, spaceAbove)), minWidth });
-      } else {
-        setPos({ left, top: box.bottom + 8, maxHeight: Math.max(120, Math.min(390, spaceBelow)), minWidth });
-      }
+      const cycleId = openCycleIdRef.current;
+      const next: PlacedPos = placeAbove
+        ? {
+            cycleId,
+            left,
+            bottom: Math.round(containerTop + containerH - box.top + 8),
+            maxHeight: Math.max(48, Math.min(390, spaceAbove)),
+            minWidth,
+          }
+        : {
+            cycleId,
+            left,
+            top: Math.round(box.bottom - containerTop + 8),
+            maxHeight: Math.max(48, Math.min(390, spaceBelow)),
+            minWidth,
+          };
+      setPos((cur) => (posEqual(cur, next) ? cur : next));
     };
+
     place();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      place();
+    };
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, mounted, anchor, menuKey, align, preferredPlacement, clearanceSelector, matchAnchorWidth]);
 
-  // Prepare hidden-canvas snapshot once the opening menu has its measured position
+  // Launch the open reveal once per open cycle, strictly after this cycle's placement commits
   useLayoutEffect(() => {
-    if (!open || !mounted || phase !== 'opening' || !pos) return;
+    const cycleId = openCycleIdRef.current;
+    if (!open || !mounted || phase !== 'opening' || !pos || pos.cycleId !== cycleId) return;
+    if (openAnimStartedCycleRef.current === cycleId) return;
+    openAnimStartedCycleRef.current = cycleId;
+
     const menuEl = menuRef.current;
     const anchorEl = anchorRef.current;
     if (!menuEl || !anchorEl || prefersReducedMotion() || !launchAnim('open', menuEl, anchorEl)) {
@@ -202,6 +322,13 @@ export function PixelGridPopover({
       setOverlayBounds(null);
     }
   }, [open, mounted, phase, pos, menuKey]);
+
+  // Mark closing DOM inert so cached buttons cannot receive keyboard focus during the shatter
+  useLayoutEffect(() => {
+    const el = menuRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (!el) return;
+    el.inert = phase === 'closing';
+  }, [phase, mounted]);
 
   // Drive the overlay <canvas> synchronously on mount so frame 0 sizes & paints with zero 300x150 flash
   useLayoutEffect(() => {
@@ -219,16 +346,16 @@ export function PixelGridPopover({
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) {
+      activeAnimRef.current = null;
+      setOverlayBounds(null);
       if (mode === 'open') setPhase('open');
       else {
         setPhase('idle');
         setMounted(false);
       }
-      setOverlayBounds(null);
       return;
     }
 
-    // Paint initial frame synchronously before browser commit (no blank/300x150 frame).
     drawPixelMenuFrame({
       ctx,
       overlayWidth: bounds.width,
@@ -301,23 +428,39 @@ export function PixelGridPopover({
     };
   }, [open, anchor]);
 
-  // Focus active item when menu opens
+  // Focus initial item ONCE per open cycle (supports menu, listbox, and dialog like scene gallery)
   useEffect(() => {
     if (!open || !mounted || !pos) return;
-    if (role !== 'menu' && role !== 'listbox') return;
+    const cycleId = openCycleIdRef.current;
+    if (focusedOpenIdRef.current === cycleId) return;
+    focusedOpenIdRef.current = cycleId;
+
+    const root = menuRef.current;
+    if (!root) return;
+    if (role === 'dialog') {
+      const selected = root.querySelector<HTMLElement>('.selected:not([disabled])');
+      const firstBtn = root.querySelector<HTMLElement>('button:not([disabled])');
+      (selected ?? firstBtn ?? root).focus({ preventScroll: true });
+      return;
+    }
     const selector = role === 'listbox' ? '[role="option"]' : '[role^="menuitem"]';
-    const items = menuRef.current?.querySelectorAll<HTMLElement>(selector);
-    const active = menuRef.current?.querySelector<HTMLElement>(
+    const items = root.querySelectorAll<HTMLElement>(selector);
+    const active = root.querySelector<HTMLElement>(
       `${selector}[aria-checked="true"], ${selector}[aria-selected="true"]`,
     );
-    (active ?? items?.[0] ?? menuRef.current)?.focus({ preventScroll: true });
-  }, [open, mounted, pos, menuKey, role]);
+    (active ?? items?.[0] ?? root)?.focus({ preventScroll: true });
+  }, [open, mounted, pos, role]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (role !== 'menu' && role !== 'listbox') return;
     if (e.key === 'Tab') {
       e.preventDefault();
-      onCloseRef.current(true);
+      if (role === 'listbox') {
+        onCloseRef.current(false);
+        moveFocusRelativeTo(anchorRef.current, e.shiftKey);
+      } else {
+        onCloseRef.current(true);
+      }
       return;
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -339,10 +482,12 @@ export function PixelGridPopover({
         ...(pos.top !== undefined ? { top: pos.top } : { bottom: pos.bottom }),
         maxHeight: pos.maxHeight,
         ...(pos.minWidth !== undefined ? { minWidth: pos.minWidth } : {}),
-        ...(isRevealing ? { opacity: 0 } : { opacity: 1 }),
-        ...(phase === 'closing' ? { pointerEvents: 'none' as const } : {}),
+        opacity: isRevealing ? 0 : 1,
+        ...(isRevealing ? { pointerEvents: 'none' as const } : {}),
       }
     : { opacity: 0, pointerEvents: 'none' as const, left: -9999, top: -9999 };
+
+  const portalTarget = portalHostRef.current && portalHostRef.current.isConnected ? portalHostRef.current : document.body;
 
   return createPortal(
     <>
@@ -373,15 +518,15 @@ export function PixelGridPopover({
           className="px-menu-canvas"
           aria-hidden="true"
           style={{
-            left: overlayBounds.left,
-            top: overlayBounds.top,
+            left: overlayBounds.hostLeft,
+            top: overlayBounds.hostTop,
             width: overlayBounds.width,
             height: overlayBounds.height,
           }}
         />
       )}
     </>,
-    document.body,
+    portalTarget,
   );
 }
 
@@ -412,6 +557,7 @@ export function PixelSelect<T extends string = string>({
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const current = options.find((o) => o.value === value) ?? options[0];
+  const currentLabel = current?.label ?? value;
 
   return (
     <>
@@ -421,10 +567,10 @@ export function PixelSelect<T extends string = string>({
         className={`${className} px-select-trigger`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={label}
+        aria-label={`${label}: ${currentLabel}`}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="px-select-value">{current?.label ?? value}</span>
+        <span className="px-select-value">{currentLabel}</span>
         <svg
           className={`px-select-chevron${open ? ' is-open' : ''}`}
           width="12"
@@ -464,7 +610,7 @@ export function PixelSelect<T extends string = string>({
               role="option"
               aria-selected={selected}
               onClick={() => {
-                onChange(opt.value);
+                if (opt.value !== value) onChange(opt.value);
                 setOpen(false);
                 btnRef.current?.focus();
               }}
