@@ -307,25 +307,28 @@ export class VoiceAudioCapture {
   }
 
   /** Idempotent: a second call while starting or running resolves with the first. */
-  start(): Promise<void> {
+  start(externalStream?: MediaStream): Promise<void> {
     if (this.context) return Promise.resolve();
     if (!this.starting) {
       const gen = ++this.startGen;
-      this.starting = this.open(gen).finally(() => {
+      this.starting = this.open(gen, externalStream).finally(() => {
         this.starting = null;
       });
     }
     return this.starting;
   }
 
-  private async open(gen: number): Promise<void> {
+  private async open(gen: number, externalStream?: MediaStream): Promise<void> {
+    const ownsStream = !externalStream;
     const getUserMedia =
       this.deps.getUserMedia ?? ((c: MediaStreamConstraints) => navigator.mediaDevices.getUserMedia(c));
-    const stream = await getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    const stream =
+      externalStream ??
+      (await getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      }));
     if (gen !== this.startGen) {
-      stream.getTracks().forEach((track) => track.stop());
+      if (ownsStream) stream.getTracks().forEach((track) => track.stop());
       return;
     }
     const context = this.deps.createAudioContext?.() ?? new AudioContext();
@@ -343,7 +346,7 @@ export class VoiceAudioCapture {
         URL.revokeObjectURL(moduleUrl);
       }
       if (gen !== this.startGen) {
-        stream.getTracks().forEach((track) => track.stop());
+        if (ownsStream) stream.getTracks().forEach((track) => track.stop());
         if (context.state !== 'closed') await context.close();
         return;
       }
@@ -362,11 +365,11 @@ export class VoiceAudioCapture {
       this.freqData = new Uint8Array(analyser.frequencyBinCount);
       this.analyser = analyser;
     } catch (error) {
-      stream.getTracks().forEach((track) => track.stop());
+      if (ownsStream) stream.getTracks().forEach((track) => track.stop());
       await context.close();
       throw error;
     }
-    this.stream = stream;
+    this.stream = ownsStream ? stream : null;
     this.context = context;
     this.chunks = [];
     this.sampleCount = 0;

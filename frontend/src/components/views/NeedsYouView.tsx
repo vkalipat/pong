@@ -238,6 +238,8 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
               <button
                 className="btn-approve"
                 type="button"
+                title="Approves locally using a simulated PingOne token"
+                aria-label="Approve (local simulation)"
                 disabled={busy || remaining <= 0}
                 onClick={() => {
                   if (Date.parse(card.expiresAt) <= Date.now()) return;

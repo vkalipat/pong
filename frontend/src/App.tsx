@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { Liquid } from 'liquid-gooey';
 import {
   CockpitControllerContext,
@@ -46,6 +53,8 @@ const LEFT_MIN = 188;
 const LEFT_MAX = 380;
 const RIGHT_MIN = 332;
 const RIGHT_MAX = 540;
+const CENTER_MIN = 360;
+const NARROW_BP = 900;
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -68,11 +77,37 @@ function CockpitShell() {
   const tabSeqRef = useRef(1);
 
   // Resizable & collapsible left and right frosted sidebars
+  const [viewportW, setViewportW] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
   const [leftWidth, setLeftWidth] = useState(248);
   const [rightWidth, setRightWidth] = useState(404);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [draggingSide, setDraggingSide] = useState<'left' | 'right' | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isNarrow = viewportW <= NARROW_BP;
+  const maxLeftForViewport = Math.max(
+    LEFT_MIN,
+    Math.min(LEFT_MAX, viewportW - (rightOpen ? Math.min(rightWidth, RIGHT_MIN) : 0) - CENTER_MIN),
+  );
+  const maxRightForViewport = Math.max(
+    RIGHT_MIN,
+    Math.min(RIGHT_MAX, viewportW - (leftOpen ? Math.min(leftWidth, LEFT_MIN) : 0) - CENTER_MIN),
+  );
+  // Reserve at least CENTER_MIN px for the center workspace on desktop viewports.
+  const effLeft = clamp(leftWidth, LEFT_MIN, maxLeftForViewport);
+  const effRight = clamp(
+    rightWidth,
+    RIGHT_MIN,
+    Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, viewportW - (leftOpen ? effLeft : 0) - CENTER_MIN)),
+  );
+  const showLeft = isNarrow || leftOpen;
+  const showRight = isNarrow || rightOpen;
 
   // Liquid moving-droplet pill measurement for inspector filter tabs
   const filterWrapRef = useRef<HTMLDivElement>(null);
@@ -123,8 +158,10 @@ function CockpitShell() {
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey || e.altKey) && !e.shiftKey && key === 't') {
+        if (e.repeat) return;
+        if (openModal) return;
+        if (isTypingTarget(e.target) && !cmdTOpen) return;
         e.preventDefault();
-        setOpenModal(null);
         setCmdTOpen((o) => !o);
         return;
       }
@@ -147,27 +184,30 @@ function CockpitShell() {
     target.setPointerCapture(e.pointerId);
     setDraggingSide(side);
     const startX = e.clientX;
-    const startWidth = side === 'left' ? leftWidth : rightWidth;
+    const startWidth = side === 'left' ? effLeft : effRight;
     if (side === 'left' && !leftOpen) setLeftOpen(true);
     if (side === 'right' && !rightOpen) setRightOpen(true);
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
+      const vw = window.innerWidth;
       if (side === 'left') {
         const next = startWidth + dx;
         if (next < 120) {
           setLeftOpen(false);
         } else {
+          const bound = Math.max(LEFT_MIN, Math.min(LEFT_MAX, vw - (rightOpen ? effRight : 0) - CENTER_MIN));
           setLeftOpen(true);
-          setLeftWidth(clamp(next, LEFT_MIN, LEFT_MAX));
+          setLeftWidth(clamp(next, LEFT_MIN, bound));
         }
       } else {
         const next = startWidth - dx;
         if (next < 210) {
           setRightOpen(false);
         } else {
+          const bound = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, vw - (leftOpen ? effLeft : 0) - CENTER_MIN));
           setRightOpen(true);
-          setRightWidth(clamp(next, RIGHT_MIN, RIGHT_MAX));
+          setRightWidth(clamp(next, RIGHT_MIN, bound));
         }
       }
     };
@@ -182,8 +222,29 @@ function CockpitShell() {
     window.addEventListener('pointercancel', onUp);
   };
 
+  const onSplitterKeyDown = (side: 'left' | 'right') => (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const step = e.shiftKey ? 64 : 24;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (side === 'left') setLeftOpen((o) => !o);
+      else setRightOpen((o) => !o);
+      return;
+    }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const dir = e.key === 'ArrowRight' ? 1 : -1;
+    if (side === 'left') {
+      setLeftOpen(true);
+      setLeftWidth((w) => clamp(w + dir * step, LEFT_MIN, maxLeftForViewport));
+    } else {
+      setRightOpen(true);
+      setRightWidth((w) => clamp(w - dir * step, RIGHT_MIN, maxRightForViewport));
+    }
+  };
+
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]!;
-  const gridCols = `${leftOpen ? `${leftWidth}px` : '0px'} minmax(0, 1fr) ${rightOpen ? `${rightWidth}px` : '0px'}`;
+  const gridCols = `${leftOpen ? `${effLeft}px` : '0px'} minmax(0, 1fr) ${rightOpen ? `${effRight}px` : '0px'}`;
 
   return (
     <div
@@ -192,8 +253,8 @@ function CockpitShell() {
     >
       <HalftoneBackdrop />
 
-      <div className={`hl-pane-slot left${leftOpen ? '' : ' is-collapsed'}`}>
-        {leftOpen && (
+      <div className={`hl-pane-slot left${showLeft ? '' : ' is-collapsed'}`}>
+        {showLeft && (
           <SessionSidebar
             onOpenNewAgent={() => setOpenModal('new-agent')}
             onOpenOrgModal={() => setOpenModal('org')}
@@ -203,9 +264,14 @@ function CockpitShell() {
         <div
           className={`hl-splitter left${draggingSide === 'left' ? ' is-active' : ''}`}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="Resize agents panel"
+          aria-valuemin={LEFT_MIN}
+          aria-valuemax={maxLeftForViewport}
+          aria-valuenow={leftOpen ? effLeft : 0}
           onPointerDown={startResize('left')}
+          onKeyDown={onSplitterKeyDown('left')}
           onDoubleClick={() => setLeftOpen((o) => !o)}
         >
           <button
@@ -232,31 +298,38 @@ function CockpitShell() {
           onOpenCommandT={() => setCmdTOpen(true)}
         />
         <div className="hl-chat-scroll">
-          {activeTab.kind === 'agent' && (
-            <>
-              {vm.state.activeView === 'needs-you' && <NeedsYouView />}
-              {vm.state.activeView === 'crews' && <CrewsView />}
-              {vm.state.activeView === 'trail' && <TrailView />}
-            </>
-          )}
-          {activeTab.kind === 'terminal' && <TerminalPane />}
-          {activeTab.kind === 'diff' && <DiffPane />}
-          {activeTab.kind === 'browser' && <BrowserPane />}
-        </div>
-        {activeTab.kind === 'agent' && (
-          <div className="hl-chat-composer">
-            <VoiceComposer onOpenOrgModal={() => setOpenModal('org')} />
+          <div className="hl-pane-wrap" hidden={activeTab.kind !== 'agent'}>
+            {vm.state.activeView === 'needs-you' && <NeedsYouView />}
+            {vm.state.activeView === 'crews' && <CrewsView />}
+            {vm.state.activeView === 'trail' && <TrailView />}
           </div>
-        )}
+          {tabs
+            .filter((t) => t.kind !== 'agent')
+            .map((t) => (
+              <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
+                {t.kind === 'terminal' && <TerminalPane />}
+                {t.kind === 'diff' && <DiffPane />}
+                {t.kind === 'browser' && <BrowserPane />}
+              </div>
+            ))}
+        </div>
+        <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
+          <VoiceComposer onOpenOrgModal={() => setOpenModal('org')} />
+        </div>
       </main>
 
-      <div className={`hl-pane-slot right${rightOpen ? '' : ' is-collapsed'}`}>
+      <div className={`hl-pane-slot right${showRight ? '' : ' is-collapsed'}`}>
         <div
           className={`hl-splitter right${draggingSide === 'right' ? ' is-active' : ''}`}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="Resize activity panel"
+          aria-valuemin={RIGHT_MIN}
+          aria-valuemax={maxRightForViewport}
+          aria-valuenow={rightOpen ? effRight : 0}
           onPointerDown={startResize('right')}
+          onKeyDown={onSplitterKeyDown('right')}
           onDoubleClick={() => setRightOpen((o) => !o)}
         >
           <button
@@ -273,7 +346,7 @@ function CockpitShell() {
           </button>
         </div>
 
-        {rightOpen && (
+        {showRight && (
           <aside className="hl-inspector" aria-label="Activity">
             <div className="hl-inspector-head">
               <h2 className="hl-inspector-title">Activity</h2>

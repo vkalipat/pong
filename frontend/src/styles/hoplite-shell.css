@@ -200,9 +200,19 @@ input, select, textarea {
 }
 
 .hl-splitter:hover::before,
+.hl-splitter:focus-visible::before,
 .hl-splitter.is-active::before {
   width: 2px;
-  background: rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.hl-splitter:focus-visible {
+  outline: none;
+}
+
+.hl-pane-wrap[hidden],
+.hl-chat-composer[hidden] {
+  display: none !important;
 }
 
 .hl-edge-toggle {

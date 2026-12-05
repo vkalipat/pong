@@ -160,6 +160,7 @@ export class CockpitStore {
   private readonly now: () => string;
   private readonly createId: () => string;
   private readonly seedOffset: number;
+  private persistedTitles: Record<string, string>;
 
   constructor(initial: Partial<CockpitState> = {}, options: CockpitStoreOptions = {}) {
     this.storage = options.storage;
@@ -172,10 +173,10 @@ export class CockpitStore {
     const persisted = this.readPersisted();
     // Seed sessions passed in (e.g. demo fixtures) count as used, so new sessions never reuse their scenes.
     const assignments: Record<string, number> = { ...persisted.backgroundAssignments, ...base.backgroundAssignments };
-    const savedTitles = persisted.sessionTitles ?? {};
+    this.persistedTitles = { ...(persisted.sessionTitles ?? {}) };
     const sessions = base.sessions.map((session) => {
       assignments[session.id] ??= session.backgroundIndex;
-      const custom = savedTitles[session.id];
+      const custom = this.persistedTitles[session.id];
       return custom && !session.displayTitle ? { ...session, displayTitle: custom } : session;
     });
     this.state = {
@@ -215,10 +216,11 @@ export class CockpitStore {
     const rawMcp =
       input.enabledMcpServers ?? s.orgConfig.importedSetup.mcpServers.filter((m) => m.enabled).map((m) => m.id);
     const enabledMcpServers = this.filterMcpForMode(rawMcp, harnessMode, s.orgConfig);
+    const resolvedDisplayTitle = input.displayTitle?.trim() || this.persistedTitles[id];
     const session: AgentSession = {
       id,
       name: input.name,
-      ...(input.displayTitle?.trim() ? { displayTitle: input.displayTitle.trim() } : {}),
+      ...(resolvedDisplayTitle ? { displayTitle: resolvedDisplayTitle } : {}),
       role,
       crewId: input.crewId ?? id,
       crewName: input.crewName ?? input.name,
@@ -269,8 +271,12 @@ export class CockpitStore {
   }
 
   renameSession(sessionId: string, title: string): void {
+    if (!this.state.sessions.some((s) => s.id === sessionId)) return;
     const trimmed = title.trim();
+    if (trimmed) this.persistedTitles[sessionId] = trimmed;
+    else delete this.persistedTitles[sessionId];
     this.patchSession(sessionId, { displayTitle: trimmed || undefined });
+    this.writePersisted();
   }
 
   toggleSessionTool(sessionId: string, toolId: string): void {
@@ -466,9 +472,10 @@ export class CockpitStore {
 
   private writePersisted(): void {
     if (!this.storage) return;
-    const sessionTitles: Record<string, string> = {};
+    const sessionTitles: Record<string, string> = { ...this.persistedTitles };
     for (const s of this.state.sessions) {
       if (s.displayTitle?.trim()) sessionTitles[s.id] = s.displayTitle.trim();
+      else delete sessionTitles[s.id];
     }
     const slice: PersistedSlice = {
       activeView: this.state.activeView,

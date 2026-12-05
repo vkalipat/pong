@@ -27,30 +27,51 @@ export interface CommandTPickerProps {
 /** Minimal Command-T launcher for Agent, Terminal, Diff, and Browser panes. */
 export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Restore focus to the triggering element when the launcher closes.
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    itemRefs.current[0]?.focus();
+    return () => {
+      prev?.focus();
+    };
+  }, []);
 
   useEffect(() => {
-    wrapRef.current?.focus();
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
         return;
       }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        setSelectedIdx((i) => {
+          const next = e.shiftKey
+            ? (i - 1 + PICKER_ITEMS.length) % PICKER_ITEMS.length
+            : (i + 1) % PICKER_ITEMS.length;
+          itemRefs.current[next]?.focus();
+          return next;
+        });
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
         e.preventDefault();
-        setSelectedIdx((i) => (i + 1) % PICKER_ITEMS.length);
+        setSelectedIdx((i) => {
+          const next = (i + 1) % PICKER_ITEMS.length;
+          itemRefs.current[next]?.focus();
+          return next;
+        });
         return;
       }
       if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
         e.preventDefault();
-        setSelectedIdx((i) => (i - 1 + PICKER_ITEMS.length) % PICKER_ITEMS.length);
-        return;
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const item = PICKER_ITEMS[selectedIdx];
-        if (item) onPick(item.kind);
+        setSelectedIdx((i) => {
+          const next = (i - 1 + PICKER_ITEMS.length) % PICKER_ITEMS.length;
+          itemRefs.current[next]?.focus();
+          return next;
+        });
         return;
       }
       const num = Number(e.key);
@@ -61,7 +82,7 @@ export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedIdx, onPick, onClose]);
+  }, [onPick, onClose]);
 
   return (
     <div
@@ -71,12 +92,10 @@ export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
       }}
     >
       <div
-        ref={wrapRef}
         className="cmdt-panel"
         role="dialog"
         aria-modal="true"
         aria-label="Open workspace tab"
-        tabIndex={-1}
       >
         <div className="cmdt-head">
           <span className="cmdt-title">New tab</span>
@@ -92,8 +111,12 @@ export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
           {PICKER_ITEMS.map((item, idx) => (
             <Liquid.Item key={item.kind} morph={{ shape: true }} transition="snappy">
               <button
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
                 className={idx === selectedIdx ? 'cmdt-item active' : 'cmdt-item'}
+                onFocus={() => setSelectedIdx(idx)}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 onClick={() => onPick(item.kind)}
               >
@@ -198,7 +221,12 @@ export function TerminalPane() {
         text: `session=${title}  model=${session?.model ?? 'claude-opus-5-5'}  pending=${vm.pendingCount}`,
       });
     } else if (lower === 'plan') {
-      const step = vm.state.cards.find((c): c is StepUpCard => c.kind === 'step-up');
+      const pendingStepUps = vm.state.cards.filter(
+        (c): c is StepUpCard => c.kind === 'step-up' && c.status === 'pending',
+      );
+      const step =
+        pendingStepUps.find((c) => c.sessionId === session?.id) ??
+        pendingStepUps.find((c) => session !== undefined && c.crewId === session.crewId);
       if (step) {
         step.changes.forEach((c, i) => {
           out.push({
@@ -365,18 +393,46 @@ export function DiffPane() {
 
 export function BrowserPane() {
   const { vm } = useCockpit();
+  const sessionId = vm.activeSession?.id ?? 'default';
   const env = vm.activeSession?.environment ?? 'bank-demo';
-  const defaultUrl = `https://${env}.pingone.app/signon`;
-  const [urlInput, setUrlInput] = useState(defaultUrl);
-  const [activeUrl, setActiveUrl] = useState(defaultUrl);
+  const expectedOrigin = `https://${env}.pingone.app`;
+  const defaultUrl = `${expectedOrigin}/signon`;
 
-  const isLocalPreview = activeUrl.endsWith('.pingone.app/signon');
+  const [urlsBySession, setUrlsBySession] = useState<Record<string, string>>({});
+  const activeUrl = urlsBySession[sessionId] ?? defaultUrl;
+  const [urlInput, setUrlInput] = useState(activeUrl);
+
+  useEffect(() => {
+    setUrlInput(urlsBySession[sessionId] ?? defaultUrl);
+  }, [sessionId, defaultUrl, urlsBySession]);
+
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(activeUrl);
+  } catch {
+    parsedUrl = null;
+  }
+
+  const isLocalPreview =
+    parsedUrl !== null && parsedUrl.origin === expectedOrigin && parsedUrl.pathname === '/signon';
+  const isCockpitSelfOrigin =
+    parsedUrl !== null &&
+    typeof window !== 'undefined' &&
+    parsedUrl.origin === window.location.origin;
 
   const navigate = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = urlInput.trim();
     if (!cleaned) return;
-    setActiveUrl(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
+    const normalized = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    try {
+      const u = new URL(normalized);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+      setUrlsBySession((prev) => ({ ...prev, [sessionId]: u.toString() }));
+      setUrlInput(u.toString());
+    } catch {
+      // Ignore malformed URLs cleanly.
+    }
   };
 
   return (
@@ -408,12 +464,21 @@ export function BrowserPane() {
             </div>
           </div>
         </div>
+      ) : isCockpitSelfOrigin ? (
+        <div className="browser-preview">
+          <div className="browser-card">
+            <div className="browser-card-title">Blocked self-embed</div>
+            <div className="browser-policy-row">
+              <span>Cannot load this cockpit inside the preview frame.</span>
+            </div>
+          </div>
+        </div>
       ) : (
         <iframe
           className="browser-frame"
           src={activeUrl}
           title="Workspace browser preview"
-          sandbox="allow-scripts allow-same-origin allow-forms"
+          sandbox="allow-scripts allow-forms"
         />
       )}
     </section>

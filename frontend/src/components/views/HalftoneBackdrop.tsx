@@ -170,7 +170,12 @@ export function HalftoneBackdrop() {
   const { vm } = useCockpit();
   const bg = vm.activeBackground;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fallbackCanvasRef = useRef<HTMLCanvasElement>(null);
   const [reduced, setReduced] = useState(prefersReducedMotion);
+  const [useFallback, setUseFallback] = useState(false);
+  const [glEpoch, setGlEpoch] = useState(0);
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
   const pointerRef = useRef({ x: 0.6, y: 0.45, tx: 0.6, ty: 0.45 });
   const glStateRef = useRef<{
     gl: WebGL2RenderingContext;
@@ -182,7 +187,8 @@ export function HalftoneBackdrop() {
     hasInitial: boolean;
     currImg: HTMLImageElement | null;
   } | null>(null);
-  const fallbackImgRef = useRef<HTMLImageElement | null>(null);
+  const currImgRef = useRef<HTMLImageElement | null>(null);
+  const scheduleDrawRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -199,41 +205,100 @@ export function HalftoneBackdrop() {
     root.setProperty('--pong-accent', bg.accentHex);
   }, [bg.skyHex, bg.horizonHex, bg.accentHex]);
 
-  // Initialize WebGL2 ordered-dither pipeline and animation loop once.
+  // Kick a redraw (or resume continuous animation) when reduced-motion preference changes without recreating GL resources.
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+    scheduleDrawRef.current?.();
+  }, [reduced]);
 
+  // Initialize WebGL2 ordered-dither pipeline (or separate 2D fallback canvas) cleanly with full partial-setup cleanup.
+  useEffect(() => {
     const onMove = (e: PointerEvent) => {
       pointerRef.current.tx = e.clientX / Math.max(1, window.innerWidth);
       pointerRef.current.ty = 1 - e.clientY / Math.max(1, window.innerHeight);
     };
     window.addEventListener('pointermove', onMove, { passive: true });
 
-    if (!gl) {
-      // Canvas2D ordered-dither fallback
+    if (useFallback) {
+      const fbCanvas = fallbackCanvasRef.current;
       let raf = 0;
       const tick2d = (now: number) => {
-        if (fallbackImgRef.current?.complete && fallbackImgRef.current.naturalWidth > 0) {
-          drawFallbackDither(canvas, fallbackImgRef.current, reduced ? 0 : now * 0.0012);
+        raf = 0;
+        if (fbCanvas && currImgRef.current?.complete && currImgRef.current.naturalWidth > 0) {
+          drawFallbackDither(fbCanvas, currImgRef.current, reducedRef.current ? 0 : now * 0.0012);
         }
-        if (!reduced) raf = requestAnimationFrame(tick2d);
+        if (!reducedRef.current) raf = requestAnimationFrame(tick2d);
       };
-      raf = requestAnimationFrame(tick2d);
+      const kick2d = () => {
+        if (!raf) raf = requestAnimationFrame(tick2d);
+      };
+      scheduleDrawRef.current = kick2d;
+      window.addEventListener('resize', kick2d);
+      kick2d();
       return () => {
+        scheduleDrawRef.current = null;
         cancelAnimationFrame(raf);
         window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('resize', kick2d);
       };
     }
 
-    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
-    const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
-    const prog = gl.createProgram();
-    if (!vs || !fs || !prog) {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      window.removeEventListener('pointermove', onMove);
+      return;
+    }
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      glStateRef.current = null;
+    };
+    const onContextRestored = () => {
+      setGlEpoch((n) => n + 1);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+
+    const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
+    if (!gl) {
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('pointermove', onMove);
+      setUseFallback(true);
+      return;
+    }
+
+    let vs: WebGLShader | null = null;
+    let fs: WebGLShader | null = null;
+    let prog: WebGLProgram | null = null;
+    let vao: WebGLVertexArrayObject | null = null;
+    let buf: WebGLBuffer | null = null;
+    let currTex: WebGLTexture | null = null;
+    let prevTex: WebGLTexture | null = null;
+
+    const cleanupResources = () => {
       if (vs) gl.deleteShader(vs);
       if (fs) gl.deleteShader(fs);
+      if (currTex) gl.deleteTexture(currTex);
+      if (prevTex) gl.deleteTexture(prevTex);
+      if (buf) gl.deleteBuffer(buf);
+      if (vao) gl.deleteVertexArray(vao);
+      if (prog) gl.deleteProgram(prog);
+      vs = fs = prog = vao = buf = currTex = prevTex = null;
+    };
+
+    const failToFallback = () => {
+      cleanupResources();
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('pointermove', onMove);
+      setUseFallback(true);
+    };
+
+    vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+    fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+    prog = gl.createProgram();
+    if (!vs || !fs || !prog) {
+      failToFallback();
       return;
     }
     gl.attachShader(prog, vs);
@@ -241,26 +306,34 @@ export function HalftoneBackdrop() {
     gl.linkProgram(prog);
     gl.deleteShader(vs);
     gl.deleteShader(fs);
+    vs = null;
+    fs = null;
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      window.removeEventListener('pointermove', onMove);
+      failToFallback();
       return;
     }
 
-    const vao = gl.createVertexArray();
-    const buf = gl.createBuffer();
+    vao = gl.createVertexArray();
+    buf = gl.createBuffer();
+    if (!vao || !buf) {
+      failToFallback();
+      return;
+    }
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     const locPos = gl.getAttribLocation(prog, 'aPos');
+    if (locPos < 0) {
+      failToFallback();
+      return;
+    }
     gl.enableVertexAttribArray(locPos);
     gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
 
-    const currTex = makeTexture(gl);
-    const prevTex = makeTexture(gl);
+    currTex = makeTexture(gl);
+    prevTex = makeTexture(gl);
     if (!currTex || !prevTex) {
-      gl.deleteProgram(prog);
-      window.removeEventListener('pointermove', onMove);
+      failToFallback();
       return;
     }
 
@@ -274,16 +347,32 @@ export function HalftoneBackdrop() {
     const uPointer = gl.getUniformLocation(prog, 'uPointer');
     const uDpr = gl.getUniformLocation(prog, 'uDpr');
 
-    glStateRef.current = {
+    const glState = {
       gl,
       currTex,
       prevTex,
-      currSize: [1600, 1000],
-      prevSize: [1600, 1000],
+      currSize: [1600, 1000] as [number, number],
+      prevSize: [1600, 1000] as [number, number],
       mixStart: 0,
       hasInitial: false,
-      currImg: null,
+      currImg: null as HTMLImageElement | null,
     };
+
+    // Restore already-loaded scene image immediately after context loss/restoration.
+    const existingImg = currImgRef.current;
+    if (existingImg?.complete && existingImg.naturalWidth > 0) {
+      const dims: [number, number] = [existingImg.naturalWidth, existingImg.naturalHeight];
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, existingImg);
+      gl.bindTexture(gl.TEXTURE_2D, currTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, existingImg);
+      glState.prevSize = dims;
+      glState.currSize = dims;
+      glState.currImg = existingImg;
+      glState.hasInitial = true;
+    }
+
+    glStateRef.current = glState;
 
     const fit = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -298,9 +387,12 @@ export function HalftoneBackdrop() {
     };
 
     let raf = 0;
+    const activeProg = prog;
+    const activeVao = vao;
     const render = (now: number) => {
+      raf = 0;
       const st = glStateRef.current;
-      if (!st) return;
+      if (!st || gl.isContextLost()) return;
       const { w, h, dpr } = fit();
       const ptr = pointerRef.current;
       ptr.x += (ptr.tx - ptr.x) * 0.06;
@@ -308,8 +400,8 @@ export function HalftoneBackdrop() {
 
       const mixVal = st.mixStart > 0 ? Math.min(1, (now - st.mixStart) / CROSSFADE_MS) : 1;
 
-      gl.useProgram(prog);
-      gl.bindVertexArray(vao);
+      gl.useProgram(activeProg);
+      gl.bindVertexArray(activeVao);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, st.currTex);
       gl.uniform1i(uCurr, 0);
@@ -320,52 +412,51 @@ export function HalftoneBackdrop() {
       gl.uniform2f(uCurrSize, st.currSize[0], st.currSize[1]);
       gl.uniform2f(uPrevSize, st.prevSize[0], st.prevSize[1]);
       gl.uniform1f(uMix, mixVal);
-      gl.uniform1f(uTime, reduced ? 0 : now * 0.001);
+      gl.uniform1f(uTime, reducedRef.current ? 0 : now * 0.001);
       gl.uniform2f(uPointer, ptr.x, ptr.y);
       gl.uniform1f(uDpr, dpr);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      if (!reduced || mixVal < 1) {
+      if (!reducedRef.current || mixVal < 1) {
         raf = requestAnimationFrame(render);
-      } else {
-        raf = 0;
       }
     };
 
-    const onResize = () => {
+    const kick = () => {
       if (!raf) raf = requestAnimationFrame(render);
     };
-    window.addEventListener('resize', onResize);
-    raf = requestAnimationFrame(render);
+    scheduleDrawRef.current = kick;
+    window.addEventListener('resize', kick);
+    kick();
 
     return () => {
+      scheduleDrawRef.current = null;
       cancelAnimationFrame(raf);
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('resize', onResize);
-      gl.deleteTexture(currTex);
-      gl.deleteTexture(prevTex);
-      gl.deleteBuffer(buf);
-      gl.deleteVertexArray(vao);
-      gl.deleteProgram(prog);
+      window.removeEventListener('resize', kick);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      cleanupResources();
       glStateRef.current = null;
     };
-  }, [reduced]);
+  }, [useFallback, glEpoch]);
 
-  // Upload active scene image to WebGL texture and crossfade smoothly on agent switch.
+  // Upload active scene image to WebGL texture and draw immediately (including under reduced motion).
   useEffect(() => {
     let cancelled = false;
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
       if (cancelled) return;
-      fallbackImgRef.current = img;
+      currImgRef.current = img;
       const st = glStateRef.current;
       if (!st) {
-        if (canvasRef.current) drawFallbackDither(canvasRef.current, img, 0);
+        scheduleDrawRef.current?.();
         return;
       }
       const { gl } = st;
-      if (st.hasInitial && st.currImg) {
+      if (gl.isContextLost()) return;
+      if (st.hasInitial && st.currImg && !reducedRef.current) {
         gl.bindTexture(gl.TEXTURE_2D, st.prevTex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, st.currImg);
         st.prevSize = [...st.currSize];
@@ -381,6 +472,7 @@ export function HalftoneBackdrop() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
       st.currSize = [img.naturalWidth || 1600, img.naturalHeight || 1000];
       st.currImg = img;
+      scheduleDrawRef.current?.();
     };
     img.src = bg.src;
     return () => {
@@ -390,7 +482,11 @@ export function HalftoneBackdrop() {
 
   return (
     <div className="backdrop-stage" aria-hidden="true">
-      <canvas ref={canvasRef} className="backdrop-canvas" />
+      {useFallback ? (
+        <canvas key="2d" ref={fallbackCanvasRef} className="backdrop-canvas" />
+      ) : (
+        <canvas key="gl" ref={canvasRef} className="backdrop-canvas" />
+      )}
       <div className="backdrop-vignette" />
     </div>
   );

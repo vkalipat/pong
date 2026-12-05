@@ -48,7 +48,7 @@ const PHASE2_END = 9000; // Fixing failures (6.2..9.0s)
 const PHASE3_END = 10900; // Rerunning 3 calls (9.0..10.9s)
 const CYCLE_HOLD = 17500; // Hold "All calls passed" before looping cleanly
 
-type Phase = 'running' | 'fixing' | 'rerunning' | 'passed';
+type Phase = 'running' | 'fixing' | 'rerunning' | 'passed' | 'blocked';
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -83,7 +83,19 @@ interface GraphFrame {
   readonly redStemsShown: number; // 0..3
 }
 
-function computeGraphFrame(ms: number): GraphFrame {
+function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
+  if (blocked) {
+    return {
+      phase: 'blocked',
+      run1Progress: 1,
+      run1WidthFrac: 1,
+      repairStartFrac: 1,
+      repairEndFrac: 1,
+      rerunProgress: 0,
+      rerunStemsShown: 0,
+      redStemsShown: 3,
+    };
+  }
   if (ms < PHASE1_END) {
     const p = ms / PHASE1_END;
     const redStemsShown = RED_STEM_X.filter((rx) => p >= rx).length;
@@ -294,6 +306,9 @@ export function CallsProgressRail() {
   const { vm } = useCockpit();
   const activeSessionId = vm.state.activeSessionId;
   const repairBanner = vm.telemetry.repairBanner;
+  const isBlocked =
+    vm.telemetry.tracks.some((t) => t.tone === 'red') ||
+    vm.state.cards.some((c) => c.kind === 'step-up' && (c.status === 'denied' || c.status === 'expired'));
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [reduced, setReduced] = useState(prefersReducedMotion);
@@ -301,6 +316,8 @@ export function CallsProgressRail() {
   const [elapsedMs, setElapsedMs] = useState(() => (prefersReducedMotion() ? PHASE3_END + 200 : 0));
   const elapsedMsRef = useRef(elapsedMs);
   elapsedMsRef.current = elapsedMs;
+  const blockedRef = useRef(isBlocked);
+  blockedRef.current = isBlocked;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -316,12 +333,12 @@ export function CallsProgressRail() {
   }, [activeSessionId, repairBanner]);
 
   useEffect(() => {
-    if (reduced) {
-      const staticMs = PHASE3_END + 200;
+    if (isBlocked || reduced) {
+      const staticMs = isBlocked ? PHASE1_END : PHASE3_END + 200;
       elapsedMsRef.current = staticMs;
       setElapsedMs(staticMs);
       if (canvasRef.current) {
-        drawCallsGraph(canvasRef.current, computeGraphFrame(staticMs));
+        drawCallsGraph(canvasRef.current, computeGraphFrame(staticMs, isBlocked));
       }
       return;
     }
@@ -332,26 +349,26 @@ export function CallsProgressRail() {
       elapsedMsRef.current = ms;
       setElapsedMs(ms);
       if (canvasRef.current) {
-        drawCallsGraph(canvasRef.current, computeGraphFrame(ms));
+        drawCallsGraph(canvasRef.current, computeGraphFrame(ms, false));
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [reduced, cycleKey]);
+  }, [reduced, cycleKey, isBlocked]);
 
   // Repaint on container resize without tearing down the observer every frame
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const paint = () => drawCallsGraph(canvas, computeGraphFrame(elapsedMsRef.current));
+    const paint = () => drawCallsGraph(canvas, computeGraphFrame(elapsedMsRef.current, blockedRef.current));
     paint();
     const ro = new ResizeObserver(paint);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [reduced]);
+  }, [reduced, isBlocked]);
 
-  const gf = computeGraphFrame(elapsedMs);
+  const gf = computeGraphFrame(elapsedMs, isBlocked);
   const phase = gf.phase;
   const phase1P = gf.run1Progress;
 
@@ -391,7 +408,7 @@ export function CallsProgressRail() {
         return { state: 'rest' as const, hadFail: false };
       }
 
-      if (phase === 'fixing') {
+      if (phase === 'fixing' || phase === 'blocked') {
         completedCalls += 1;
         if (isOrigFail) {
           failedCalls += 1;
@@ -434,7 +451,7 @@ export function CallsProgressRail() {
   const displayElapsed =
     phase === 'running'
       ? (phase1P * 12.4).toFixed(1)
-      : phase === 'fixing'
+      : phase === 'fixing' || phase === 'blocked'
         ? '12.4'
         : phase === 'rerunning'
           ? (12.4 + gf.rerunProgress * 0.9).toFixed(1)
@@ -443,16 +460,24 @@ export function CallsProgressRail() {
   const currentCurveIdx = Math.min(CURVE_SAMPLES.length - 1, Math.floor(phase1P * (CURVE_SAMPLES.length - 1)));
   const liveRate = Math.round((CURVE_SAMPLES[currentCurveIdx] ?? 0) * 40);
   const rateLabel =
-    phase === 'running' ? `${liveRate}/s` : phase === 'rerunning' ? `${gf.rerunStemsShown * 4}/s` : 'peak 40/s';
+    phase === 'running'
+      ? `${liveRate}/s`
+      : phase === 'rerunning'
+        ? `${gf.rerunStemsShown * 4}/s`
+        : phase === 'blocked'
+          ? 'halted'
+          : 'peak 40/s';
 
   const headingTitle =
-    phase === 'running'
-      ? 'Running calls'
-      : phase === 'fixing'
-        ? 'Fixing 3 failing calls'
-        : phase === 'rerunning'
-          ? `Rerunning ${Math.max(1, failedCalls)} ${failedCalls === 1 ? 'call' : 'calls'}`
-          : 'All calls passed';
+    phase === 'blocked'
+      ? 'Blocked by Gate'
+      : phase === 'running'
+        ? 'Running calls'
+        : phase === 'fixing'
+          ? 'Fixing 3 failing calls'
+          : phase === 'rerunning'
+            ? `Rerunning ${Math.max(1, failedCalls)} ${failedCalls === 1 ? 'call' : 'calls'}`
+            : 'All calls passed';
 
   const repairReading = phase === 'fixing' && elapsedMs < PHASE1_END + 1350;
   const showRepairOverlay = gf.repairEndFrac - gf.repairStartFrac > 0.14;
@@ -467,7 +492,14 @@ export function CallsProgressRail() {
           aria-label="Replay call run"
           onClick={() => setCycleKey((k) => k + 1)}
         >
-          {phase === 'passed' ? (
+          {phase === 'blocked' ? (
+            <span className="tv-blocked-badge" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </span>
+          ) : phase === 'passed' ? (
             <span className="tv-check-badge" aria-hidden="true">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                 <polyline points="20 6 9 17 4 12" />

@@ -32,7 +32,8 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
         return (
           label.toLowerCase().includes(q) ||
           bg.title.toLowerCase().includes(q) ||
-          s.name.toLowerCase().includes(q)
+          s.name.toLowerCase().includes(q) ||
+          s.slackHandle.toLowerCase().includes(q)
         );
       })
     : sessions;

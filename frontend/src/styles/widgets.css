@@ -378,6 +378,16 @@
   place-items: center;
 }
 
+.tv-blocked-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ef4444;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+}
+
 .tv-titles,
 .tv-stats {
   display: flex;

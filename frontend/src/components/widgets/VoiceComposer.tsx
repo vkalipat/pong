@@ -223,6 +223,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   sessionIdRef.current = session?.id ?? null;
   const captureSessionIdRef = useRef<string | null>(null);
   const timersRef = useRef<{ words?: number; partial?: number; finalize?: number; hint?: number }>({});
+  const activeStreamRef = useRef<MediaStream | null>(null);
+  const micPendingRef = useRef<Promise<MediaStream | null> | null>(null);
   const simLevelRef = useRef(0);
   const transcribingRef = useRef(false);
   transcribingRef.current = transcribing;
@@ -292,6 +294,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
       tokenRef.current += 1;
       clearVoiceTimers();
       window.clearTimeout(timers.hint);
+      activeStreamRef.current?.getTracks().forEach((t) => t.stop());
+      activeStreamRef.current = null;
       void captureRef.current?.dispose();
       captureRef.current = null;
       sttRef.current?.dispose();
@@ -308,6 +312,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     pendingFinalRef.current = null;
     modeRef.current = null;
     captureSessionIdRef.current = null;
+    activeStreamRef.current?.getTracks().forEach((t) => t.stop());
+    activeStreamRef.current = null;
     mic.stop();
     void captureRef.current?.dispose();
     captureRef.current = null;
@@ -399,6 +405,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   };
 
   const startListening = async () => {
+    // Only allow one outstanding microphone acquisition so stale resolves cannot overwrite a newer stream.
+    if (micPendingRef.current || modeRef.current !== null) return;
     const token = ++tokenRef.current;
     captureSessionIdRef.current = sessionIdRef.current;
     partialReqIdsRef.current.clear();
@@ -406,30 +414,40 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     modeRef.current = 'pending';
     controller.updateComposer({ voiceStatus: 'listening', liveTranscript: '', voiceError: undefined });
 
-    const stream = await mic.start();
+    const req = mic.start();
+    micPendingRef.current = req;
+    const stream = await req.finally(() => {
+      if (micPendingRef.current === req) micPendingRef.current = null;
+    });
     if (token !== tokenRef.current) {
-      mic.stop();
+      stream?.getTracks().forEach((t) => t.stop());
+      if (activeStreamRef.current === null || activeStreamRef.current === stream) mic.stop();
       return;
     }
     if (!stream) {
       startSimulatedDictation(token);
       return;
     }
+    activeStreamRef.current = stream;
 
     const capture = new VoiceAudioCapture();
     captureRef.current = capture;
     try {
-      await capture.start();
+      await capture.start(stream);
     } catch {
       if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
-      // VoiceBeam stays live on mic.stream; simulated dictation runs if PCM capture fails.
+      stream.getTracks().forEach((t) => t.stop());
+      if (activeStreamRef.current === stream) activeStreamRef.current = null;
+      mic.stop();
       if (token === tokenRef.current) startSimulatedDictation(token);
       return;
     }
     if (token !== tokenRef.current) {
       if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
+      stream.getTracks().forEach((t) => t.stop());
+      if (activeStreamRef.current === stream) activeStreamRef.current = null;
       mic.stop();
       return;
     }
@@ -449,6 +467,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     const mode = modeRef.current;
     modeRef.current = null;
     partialReqIdsRef.current.clear();
+    activeStreamRef.current?.getTracks().forEach((t) => t.stop());
+    activeStreamRef.current = null;
     mic.stop();
     if (mode === 'pending') {
       tokenRef.current += 1;
@@ -512,6 +532,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
       pendingFinalRef.current = null;
       modeRef.current = null;
       captureSessionIdRef.current = null;
+      activeStreamRef.current?.getTracks().forEach((t) => t.stop());
+      activeStreamRef.current = null;
       mic.stop();
       void captureRef.current?.dispose();
       captureRef.current = null;

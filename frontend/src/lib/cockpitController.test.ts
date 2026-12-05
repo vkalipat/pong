@@ -132,4 +132,23 @@ describe('CockpitController', () => {
     });
     expect(ctrl.getSnapshot().state.cards.find((c) => c.id === stepUp.id)?.kind).toBe('step-up');
   });
+
+  it('persists renamed session titles immediately and restores them across controller reload', async () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    const first = createCockpitController({ storage });
+    await first.init();
+    const id = first.getSnapshot().activeSession!.id;
+    first.renameSession(id, 'Paris Bank Demo');
+    expect(first.getSnapshot().activeSession!.displayTitle).toBe('Paris Bank Demo');
+
+    const reloaded = createCockpitController({ storage });
+    await reloaded.init();
+    expect(reloaded.getSnapshot().state.sessions.find((s) => s.id === id)?.displayTitle).toBe('Paris Bank Demo');
+  });
 });
