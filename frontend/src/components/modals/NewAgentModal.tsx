@@ -6,6 +6,7 @@ import { avatarTypeForSession, SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS } from '../../lib/orgConfig';
 import type { ClaudeModelId } from '../../types/cockpit';
 import { ModalFrame } from './OrgSetupModal';
+import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
 const MAX_NAME = 40;
@@ -54,14 +55,15 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="field">
+          <div className="field">
             <span className="field-label">Model</span>
-            <select className="field-input" value={model} onChange={(e) => setModel(e.target.value as ClaudeModelId)}>
-              {CLAUDE_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>{m.label}</option>
-              ))}
-            </select>
-          </label>
+            <PixelSelect
+              label="Model"
+              value={model}
+              options={CLAUDE_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+              onChange={(next) => setModel(next)}
+            />
+          </div>
           <label className="field">
             <span className="field-label">Environment</span>
             <input

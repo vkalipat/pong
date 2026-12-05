@@ -307,7 +307,7 @@ export function CallsProgressRail() {
   const activeSessionId = vm.state.activeSessionId;
   const repairBanner = vm.telemetry.repairBanner;
   const isBlocked =
-    vm.telemetry.tracks.some((t) => t.tone === 'red') ||
+    vm.telemetry.tracks.some((t) => t.statusLabel === 'Denied' || t.statusLabel === 'Refused') ||
     vm.state.cards.some((c) => c.kind === 'step-up' && (c.status === 'denied' || c.status === 'expired'));
 
   const canvasRef = useRef<HTMLCanvasElement>(null);

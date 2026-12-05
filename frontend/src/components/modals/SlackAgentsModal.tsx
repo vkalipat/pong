@@ -4,6 +4,7 @@ import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { generateSlackAppManifest } from '../../lib/slackIntegration';
 import type { SlackAgentBinding } from '../../types/cockpit';
 import { CopyButton, ModalFrame } from './OrgSetupModal';
+import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
 const parseChannels = (raw: string) =>
@@ -116,14 +117,16 @@ export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
       <section className="modal-section">
         <h3 className="section-title">Mention simulator</h3>
         <div className="field-grid">
-          <label className="field">
+          <div className="field">
             <span className="field-label">Agent handle</span>
-            <select className="field-input mono" value={handle} onChange={(e) => pickHandle(e.target.value)}>
-              {slackBindings.map((b) => (
-                <option key={b.agentId} value={b.handle}>{b.handle}</option>
-              ))}
-            </select>
-          </label>
+            <PixelSelect
+              label="Agent handle"
+              className="field-input mono"
+              value={handle}
+              options={slackBindings.map((b) => ({ value: b.handle, label: b.handle }))}
+              onChange={pickHandle}
+            />
+          </div>
           <label className="field">
             <span className="field-label">Channel</span>
             <input

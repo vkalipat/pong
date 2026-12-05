@@ -3,18 +3,16 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
-  type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { VoiceBeam, useMicrophone, type VoiceBeamMotion } from 'voice-glow';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
+import { PixelGridPopover } from './PixelGridPopover';
 import { useCockpit } from '../../lib/cockpitController';
 import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import {
@@ -83,110 +81,11 @@ const CheckIcon = () => (
   </svg>
 );
 
-interface PopoverProps {
-  readonly anchor: HTMLElement;
-  readonly label: string;
-  readonly onClose: (returnFocus: boolean) => void;
-  readonly children: ReactNode;
-}
-
-function Popover({ anchor, label, onClose, children }: PopoverProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const place = () => {
-      const a = anchor.getBoundingClientRect();
-      const box = anchor.closest('.iv-composer')?.getBoundingClientRect() ?? a;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const width = Math.min(ref.current?.offsetWidth ?? 220, vw - 24);
-      const popHeight = ref.current?.offsetHeight ?? 200;
-      const left = Math.max(12, Math.min(a.left, vw - width - 12));
-      const spaceAbove = box.top - 16;
-      const spaceBelow = vh - box.bottom - 16;
-      if (spaceAbove >= Math.min(popHeight, 180) || spaceAbove >= spaceBelow) {
-        setPos({ left, bottom: vh - box.top + 8, maxHeight: Math.max(120, Math.min(360, spaceAbove)) });
-      } else {
-        setPos({ left, top: box.bottom + 8, maxHeight: Math.max(120, Math.min(360, spaceBelow)) });
-      }
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-    };
-  }, [anchor]);
-
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (ref.current?.contains(target) || anchor.contains(target)) return;
-      onClose(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      onClose(true);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [anchor, onClose]);
-
-  useEffect(() => {
-    const items = ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]');
-    const checked = ref.current?.querySelector<HTMLElement>('[role^="menuitem"][aria-checked="true"]');
-    (checked ?? items?.[0] ?? ref.current)?.focus();
-  }, []);
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      onClose(true);
-      return;
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
-    if (items.length === 0) return;
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
-    items[next]?.focus();
-  };
-
-  return createPortal(
-    <div
-      ref={ref}
-      className="iv-pop"
-      role="menu"
-      tabIndex={-1}
-      aria-label={label}
-      style={
-        pos
-          ? {
-              left: pos.left,
-              ...(pos.top !== undefined ? { top: pos.top } : { bottom: pos.bottom }),
-              maxHeight: pos.maxHeight,
-            }
-          : { visibility: 'hidden' }
-      }
-      onKeyDown={onKeyDown}
-      onBlur={(e) => {
-        const next = e.relatedTarget as Node | null;
-        if (next && !ref.current?.contains(next) && !anchor.contains(next)) onClose(false);
-      }}
-    >
-      {children}
-    </div>,
-    document.body,
-  );
-}
+const POPOVER_LABELS: Readonly<Record<PopoverId, string>> = {
+  attach: 'Attach',
+  model: 'Model',
+  tools: 'Tools',
+};
 
 export interface VoiceComposerProps {
   readonly onOpenOrgModal?: () => void;
@@ -816,147 +715,156 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
 
         <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
 
-        {open?.id === 'attach' && (
-          <Popover anchor={open.anchor} label="Attach" onClose={closePopover}>
-            {DEMO_ATTACHMENTS.map(({ attachment, title }) => {
-              const on = attachedIds.has(attachment.id);
-              return (
-                <button
-                  key={attachment.id}
-                  type="button"
-                  className="iv-pop-item"
-                  role="menuitemcheckbox"
-                  aria-checked={on}
-                  onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
-                >
-                  <span className="pop-label">{title}</span>
-                  <span className="pop-right">{on ? <CheckIcon /> : null}</span>
-                </button>
-              );
-            })}
-            <div className="iv-pop-sep" />
-            <button
-              type="button"
-              className="iv-pop-item"
-              role="menuitem"
-              onClick={() => {
-                closePopover(false);
-                fileRef.current?.click();
-              }}
-            >
-              <span className="pop-label">Local file…</span>
-            </button>
-          </Popover>
-        )}
-
-        {open?.id === 'model' && session && (
-          <Popover anchor={open.anchor} label="Model" onClose={closePopover}>
-            {CLAUDE_MODELS.map((m) => (
+        <PixelGridPopover
+          open={open !== null && (open.id === 'attach' || Boolean(session))}
+          anchor={open?.anchor ?? null}
+          menuKey={open?.id ?? 'closed'}
+          label={open ? POPOVER_LABELS[open.id] : 'Menu'}
+          clearanceSelector=".iv-composer"
+          onClose={closePopover}
+        >
+          {open?.id === 'attach' && (
+            <>
+              {DEMO_ATTACHMENTS.map(({ attachment, title }) => {
+                const on = attachedIds.has(attachment.id);
+                return (
+                  <button
+                    key={attachment.id}
+                    type="button"
+                    className="iv-pop-item"
+                    role="menuitemcheckbox"
+                    aria-checked={on}
+                    onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
+                  >
+                    <span className="pop-label">{title}</span>
+                    <span className="pop-right">{on ? <CheckIcon /> : null}</span>
+                  </button>
+                );
+              })}
+              <div className="iv-pop-sep" />
               <button
-                key={m.id}
                 type="button"
                 className="iv-pop-item"
-                role="menuitemradio"
-                aria-checked={m.id === session.model}
+                role="menuitem"
                 onClick={() => {
-                  controller.updateSessionModel(session.id, m.id);
-                  closePopover(true);
+                  closePopover(false);
+                  fileRef.current?.click();
                 }}
               >
-                <span className="pop-label">{shortModelLabel(m.label)}</span>
-                <span className="pop-right">{m.id === session.model ? <CheckIcon /> : null}</span>
+                <span className="pop-label">Local file…</span>
               </button>
-            ))}
-          </Popover>
-        )}
+            </>
+          )}
 
-        {open?.id === 'tools' && session && (
-          <Popover anchor={open.anchor} label="Tools" onClose={closePopover}>
-            {SELECTABLE_TOOLS.map((t) => {
-              const on = session.allowedTools.includes(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="iv-pop-item"
-                  role="menuitemcheckbox"
-                  aria-checked={on}
-                  onClick={() => controller.toggleSessionTool(session.id, t.id)}
-                >
-                  <span className="pop-label">{t.label}</span>
-                  <span className="pop-right">
-                    <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                  </span>
-                </button>
-              );
-            })}
-
-            {mcpServers.length > 0 && (
-              <>
-                <div className="iv-pop-sep" />
-                {mcpServers.map((s) => {
-                  const on = isMcpOn(session.enabledMcpServers, s);
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      className="iv-pop-item"
-                      role="menuitemcheckbox"
-                      aria-checked={on}
-                      onClick={() => {
-                        if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
-                        for (const key of new Set([s.id, s.name])) {
-                          if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
-                        }
-                      }}
-                    >
-                      <span className="pop-label">{s.name}</span>
-                      <span className="pop-right">
-                        <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                      </span>
-                    </button>
-                  );
-                })}
-              </>
-            )}
-
-            <div className="iv-pop-sep" />
-            {LOCAL_VOICE_MODELS.map((m) => {
-              const active = m.id === voiceSpec.id;
-              return (
+          {open?.id === 'model' && session && (
+            <>
+              {CLAUDE_MODELS.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   className="iv-pop-item"
                   role="menuitemradio"
-                  aria-checked={active}
-                  disabled={busy}
-                  onClick={() => selectVoiceModel(m.id)}
-                >
-                  <span className="pop-label">{m.label.replace(/\s*\(English\)/, '')}</span>
-                  <span className="pop-right">{active ? <CheckIcon /> : null}</span>
-                </button>
-              );
-            })}
-
-            {onOpenOrgModal && (
-              <>
-                <div className="iv-pop-sep" />
-                <button
-                  type="button"
-                  className="iv-pop-item"
-                  role="menuitem"
+                  aria-checked={m.id === session.model}
                   onClick={() => {
-                    closePopover(false);
-                    onOpenOrgModal();
+                    controller.updateSessionModel(session.id, m.id);
+                    closePopover(true);
                   }}
                 >
-                  <span className="pop-label">Import MCP…</span>
+                  <span className="pop-label">{shortModelLabel(m.label)}</span>
+                  <span className="pop-right">{m.id === session.model ? <CheckIcon /> : null}</span>
                 </button>
-              </>
-            )}
-          </Popover>
-        )}
+              ))}
+            </>
+          )}
+
+          {open?.id === 'tools' && session && (
+            <>
+              {SELECTABLE_TOOLS.map((t) => {
+                const on = session.allowedTools.includes(t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="iv-pop-item"
+                    role="menuitemcheckbox"
+                    aria-checked={on}
+                    onClick={() => controller.toggleSessionTool(session.id, t.id)}
+                  >
+                    <span className="pop-label">{t.label}</span>
+                    <span className="pop-right">
+                      <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                    </span>
+                  </button>
+                );
+              })}
+
+              {mcpServers.length > 0 && (
+                <>
+                  <div className="iv-pop-sep" />
+                  {mcpServers.map((s) => {
+                    const on = isMcpOn(session.enabledMcpServers, s);
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className="iv-pop-item"
+                        role="menuitemcheckbox"
+                        aria-checked={on}
+                        onClick={() => {
+                          if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
+                          for (const key of new Set([s.id, s.name])) {
+                            if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
+                          }
+                        }}
+                      >
+                        <span className="pop-label">{s.name}</span>
+                        <span className="pop-right">
+                          <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              <div className="iv-pop-sep" />
+              {LOCAL_VOICE_MODELS.map((m) => {
+                const active = m.id === voiceSpec.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="iv-pop-item"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    disabled={busy}
+                    onClick={() => selectVoiceModel(m.id)}
+                  >
+                    <span className="pop-label">{m.label.replace(/\s*\(English\)/, '')}</span>
+                    <span className="pop-right">{active ? <CheckIcon /> : null}</span>
+                  </button>
+                );
+              })}
+
+              {onOpenOrgModal && (
+                <>
+                  <div className="iv-pop-sep" />
+                  <button
+                    type="button"
+                    className="iv-pop-item"
+                    role="menuitem"
+                    onClick={() => {
+                      closePopover(false);
+                      onOpenOrgModal();
+                    }}
+                  >
+                    <span className="pop-label">Import MCP…</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </PixelGridPopover>
       </div>
     </VoiceBeam>
   );

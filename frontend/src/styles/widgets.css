@@ -235,7 +235,7 @@
 }
 .iv-composer .iv-input:focus-visible { outline: none; }
 
-/* Whisper-minimal floating menu */
+/* Whisper-minimal floating menu (animated via 4px PixelGridPopover canvas) */
 .iv-pop {
   position: fixed;
   z-index: 1000;
@@ -244,17 +244,45 @@
   overflow-y: auto;
   padding: 6px;
   border-radius: 8px;
-  background: rgba(12, 15, 19, 0.92);
+  background: rgba(12, 15, 19, 0.94);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
   backdrop-filter: blur(22px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
   color: #fafafa;
-  animation: iv-pop-in 120ms ease-out;
 }
 
-@keyframes iv-pop-in {
-  from { opacity: 0; transform: translateY(4px); }
+.px-menu-canvas {
+  position: fixed;
+  z-index: 1001;
+  pointer-events: none;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.px-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.px-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-select-chevron {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: transform 160ms ease;
+}
+.px-select-chevron.is-open {
+  transform: rotate(180deg);
 }
 
 .iv-pop-sep {

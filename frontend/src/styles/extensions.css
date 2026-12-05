@@ -271,15 +271,10 @@ button.inline-chip:hover:not(:disabled) {
 .scene-chip[aria-expanded='true'] { background: var(--glass-control-hover); border-color: var(--line-2); }
 
 .scene-drawer {
-  position: absolute;
-  left: 28px;
-  right: 28px;
-  top: calc(100% + 8px);
-  z-index: 40;
-  width: auto;
-  max-width: 540px;
-  margin-left: auto;
-  max-height: min(62vh, 540px);
+  position: fixed;
+  z-index: 1000;
+  width: min(500px, calc(100vw - 24px));
+  max-height: min(62vh, 520px);
   overflow: auto;
   background: var(--glass-modal);
   backdrop-filter: blur(22px) saturate(140%);
@@ -292,7 +287,6 @@ button.inline-chip:hover:not(:disabled) {
   flex-direction: column;
   gap: 14px;
   color: var(--ink-1);
-  animation: cardRise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .scene-drawer .panel-top {
