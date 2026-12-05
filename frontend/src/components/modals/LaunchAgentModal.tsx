@@ -117,7 +117,7 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
                 color={nextScene.horizonHex}
                 shading="plastic"
                 size={36}
-                theme="dark"
+                theme="auto"
               />
               <div>
                 <div className="field-label">Scene</div>

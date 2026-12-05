@@ -151,4 +151,50 @@ describe('CockpitController', () => {
     await reloaded.init();
     expect(reloaded.getSnapshot().state.sessions.find((s) => s.id === id)?.displayTitle).toBe('Paris Bank Demo');
   });
+
+  it('supports scoped step-up approval excluding flagged changes, card revisions, and tool-enforced directives', async () => {
+    const ctrl = createCockpitController({ nowMs: () => Date.parse('2026-12-10T17:03:00.000Z') });
+    await ctrl.init();
+
+    const stepUp = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'step-up' && c.status === 'pending');
+    expect(stepUp?.kind).toBe('step-up');
+    if (!stepUp || stepUp.kind !== 'step-up') return;
+    const flagged = stepUp.changes.find((c) => c.dangerFlag === 'weaker-sign-on-rule')!;
+    expect(flagged).toBeDefined();
+
+    const res = await ctrl.approveStepUp(stepUp.id, {
+      excludedChangeIds: [flagged.id],
+      note: 'Keep MFA enforced on anonymous networks',
+    });
+    expect(res.ok).toBe(true);
+    const updatedStepUp = ctrl.getSnapshot().state.cards.find((c) => c.id === stepUp.id);
+    expect(updatedStepUp?.kind === 'step-up' && updatedStepUp.dangerFlags).toEqual([]);
+    expect(updatedStepUp?.kind === 'step-up' && updatedStepUp.operatorNote).toBe('Keep MFA enforced on anonymous networks');
+    expect(ctrl.getSnapshot().telemetry.trailVerification.valid).toBe(true);
+
+    // Ask card with custom note records responseNote and starts an active run
+    const ask = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'ask' && c.status === 'pending');
+    expect(ask?.kind).toBe('ask');
+    if (ask && ask.kind === 'ask') {
+      const answered = await ctrl.answerAsk(ask.id, ask.options[0]!.id, 'Include hardware key fallback');
+      expect(answered).toBe(true);
+      const savedAsk = ctrl.getSnapshot().state.cards.find((c) => c.id === ask.id);
+      expect(savedAsk?.kind === 'ask' && savedAsk.responseNote).toBe('Include hardware key fallback');
+      expect(ctrl.getSnapshot().telemetry.activeRuns[ask.sessionId]).toBeDefined();
+    }
+
+    // Disabling terminal tool enforces refusal when a terminal directive runs
+    const activeId = ctrl.getSnapshot().activeSession!.id;
+    if (ctrl.getSnapshot().activeSession!.allowedTools.includes('terminal')) {
+      ctrl.toggleSessionTool(activeId, 'terminal');
+    }
+    ctrl.updateSessionModel(activeId, 'claude-haiku-5-5');
+    ctrl.sendDirectiveToSession(activeId, 'run terminal terraform plan');
+    expect(ctrl.getSnapshot().telemetry.activeRuns[activeId]).toBeDefined();
+    await new Promise((r) => setTimeout(r, 260));
+    const lastMsg = ctrl.getSnapshot().activeSession!.messages.at(-1);
+    expect(lastMsg?.author).toBe('Tool Policy');
+    expect(lastMsg?.text).toMatch(/Terminal tool is disabled/i);
+    ctrl.dispose();
+  });
 });

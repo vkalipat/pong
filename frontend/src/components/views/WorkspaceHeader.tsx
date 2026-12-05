@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
-import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AnthropicRouteKind } from '../../types/cockpit';
 import { LandmarkScenePicker } from './LandmarkBackdrop';
 import { TabKindIcon, type WorkspaceTab } from './WorkspacePanes';
@@ -47,9 +48,13 @@ export function WorkspaceHeader({
   onOpenCommandT,
 }: WorkspaceHeaderProps) {
   const { vm } = useCockpit();
+  const { theme } = useTheme();
   const session = vm.activeSession;
   const bg = vm.activeBackground;
   const title = session ? sessionDisplayTitle(session, bg) : 'Pong';
+  const ap = session
+    ? avatarPropsForSession(session, vm.telemetry.activeRuns[session.id], vm.state.composer.voiceStatus)
+    : null;
 
   const navWrapRef = useRef<HTMLDivElement>(null);
   const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number }>({
@@ -85,15 +90,19 @@ export function WorkspaceHeader({
     <header className="hl-chat-head">
       <div className="hl-head-row">
         <div className="hl-head-left">
-          {session && (
+          {session && ap && (
             <span className="hl-head-avatar" aria-hidden="true">
               <BotAvatar
-                type={avatarTypeForSession(session)}
-                state={avatarStateForSession(session.status)}
+                type={ap.type}
+                state={ap.state}
+                speed={ap.speed}
+                whirl={ap.whirl}
+                glasses={ap.glasses}
+                headphones={ap.headphones}
                 color={bg.horizonHex}
                 shading="plastic"
                 size={30}
-                theme="dark"
+                theme="auto"
               />
             </span>
           )}
@@ -123,7 +132,7 @@ export function WorkspaceHeader({
             className="hl-goo-tabs"
             blur={4}
             contrast={20}
-            fill="#ffffff"
+            fill={liquidFillForTheme(theme)}
             shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
             role="tablist"
             aria-label="Workspace panes"

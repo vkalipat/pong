@@ -1,29 +1,10 @@
-// Live 4-phase PingOne Gate policy check throughput graph & capsule rows:
-// Running gate checks -> Fixing 3 policy checks -> Rerunning -> All gate checks passed.
-import { useEffect, useRef, useState } from 'react';
+// Adaptive PingOne Gate policy check throughput graph & capsule rows.
+// Driven by real session state: model speed, reasoning effort depth, enabled tools,
+// active agent runs, and pending/resolved Gate step-up flags.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
-
-interface TrackSpec {
-  readonly id: string;
-  readonly name: string;
-  readonly count: number;
-  readonly startT: number;
-  readonly endT: number;
-  readonly durationSec: number;
-  readonly failIndices: readonly number[];
-}
-
-const TRACK_SPECS: readonly TrackSpec[] = [
-  { id: 'signon', name: 'signon-policy.tf', count: 16, startT: 0.24, endT: 0.66, durationSec: 2.8, failIndices: [1, 6, 10] },
-  { id: 'tenant', name: 'tenant-spec.tf', count: 24, startT: 0.04, endT: 0.56, durationSec: 4.9, failIndices: [] },
-  { id: 'ciba', name: 'pingone-ciba.ts', count: 17, startT: 0.14, endT: 0.50, durationSec: 2.5, failIndices: [] },
-  { id: 'oidc', name: 'oidc-client.tf', count: 20, startT: 0.06, endT: 0.54, durationSec: 3.5, failIndices: [] },
-  { id: 'slack', name: 'slack-router.ts', count: 13, startT: 0.44, endT: 0.84, durationSec: 2.0, failIndices: [] },
-  { id: 'audit', name: 'audit-trail.ts', count: 15, startT: 0.50, endT: 0.98, durationSec: 6.1, failIndices: [] },
-];
-
-const TOTAL_CHECKS = TRACK_SPECS.reduce((sum, t) => sum + t.count, 0);
+import { getEffortProfile, getModelProfile, type LiveCheckTrack } from '../../lib/runtimeEngine';
 
 const CURVE_SAMPLES = [
   0, 0, 0, 0, 0.02, 0.36, 0.44, 0.42, 0.34, 0.45, 0.5, 0.42, 0.52, 0.48, 0.78, 0.62,
@@ -32,14 +13,10 @@ const CURVE_SAMPLES = [
   0.18, 0.08, 0.04, 0.02, 0.16, 0.22, 0.06, 0.03, 0.16, 0.14, 0.02,
 ];
 
-const RED_STEM_X = [0.35, 0.41, 0.50];
+const STEM_POSITIONS = [0.34, 0.42, 0.52];
 
-const PHASE1_END = 6200;
-const PHASE2_END = 9000;
-const PHASE3_END = 10900;
-const CYCLE_HOLD = 17500;
-
-type Phase = 'running' | 'fixing' | 'rerunning' | 'passed' | 'blocked';
+type OutcomeMode = 'clean' | 'held' | 'repaired' | 'blocked';
+type Phase = 'running' | 'held' | 'fixing' | 'rerunning' | 'passed' | 'blocked';
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -74,8 +51,36 @@ interface GraphFrame {
   readonly redStemsShown: number;
 }
 
-function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
-  if (blocked) {
+interface TimelineConfig {
+  readonly mode: OutcomeMode;
+  readonly stemCount: number;
+  readonly run1Ms: number;
+  readonly fixMs: number;
+  readonly rerunMs: number;
+  readonly liveRunning: boolean;
+}
+
+function computeGraphFrame(ms: number, cfg: TimelineConfig): GraphFrame {
+  const stemCount = Math.min(STEM_POSITIONS.length, cfg.stemCount);
+
+  if (cfg.liveRunning) {
+    const p = Math.min(0.92, (ms % Math.max(1200, cfg.run1Ms)) / Math.max(1200, cfg.run1Ms));
+    const redStemsShown = stemCount > 0
+      ? STEM_POSITIONS.slice(0, stemCount).filter((rx) => p >= rx).length
+      : 0;
+    return {
+      phase: 'running',
+      run1Progress: Math.max(0.08, p),
+      run1WidthFrac: 1,
+      repairStartFrac: 1,
+      repairEndFrac: 1,
+      rerunProgress: 0,
+      rerunStemsShown: 0,
+      redStemsShown,
+    };
+  }
+
+  if (cfg.mode === 'blocked') {
     return {
       phase: 'blocked',
       run1Progress: 1,
@@ -84,12 +89,15 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
       repairEndFrac: 1,
       rerunProgress: 0,
       rerunStemsShown: 0,
-      redStemsShown: 3,
+      redStemsShown: Math.max(1, stemCount),
     };
   }
-  if (ms < PHASE1_END) {
-    const p = ms / PHASE1_END;
-    const redStemsShown = RED_STEM_X.filter((rx) => p >= rx).length;
+
+  if (ms < cfg.run1Ms) {
+    const p = ms / Math.max(1, cfg.run1Ms);
+    const redStemsShown = stemCount > 0
+      ? STEM_POSITIONS.slice(0, stemCount).filter((rx) => p >= rx).length
+      : 0;
     return {
       phase: 'running',
       run1Progress: p,
@@ -101,8 +109,40 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
       redStemsShown,
     };
   }
-  if (ms < PHASE2_END) {
-    const k = easeOutCubic((ms - PHASE1_END) / 650);
+
+  if (cfg.mode === 'held') {
+    return {
+      phase: 'held',
+      run1Progress: 1,
+      run1WidthFrac: 1,
+      repairStartFrac: 1,
+      repairEndFrac: 1,
+      rerunProgress: 0,
+      rerunStemsShown: 0,
+      redStemsShown: Math.max(1, stemCount),
+    };
+  }
+
+  if (cfg.mode === 'clean') {
+    return {
+      phase: 'passed',
+      run1Progress: 1,
+      run1WidthFrac: 1,
+      repairStartFrac: 1,
+      repairEndFrac: 1,
+      rerunProgress: 0,
+      rerunStemsShown: 0,
+      redStemsShown: 0,
+    };
+  }
+
+  // Repaired mode: sweep -> repair lane -> green rerun stems -> passed
+  const fixEnd = cfg.run1Ms + cfg.fixMs;
+  const rerunEnd = fixEnd + cfg.rerunMs;
+  const greenTarget = Math.max(1, stemCount);
+
+  if (ms < fixEnd) {
+    const k = easeOutCubic((ms - cfg.run1Ms) / 550);
     const run1W = 1 - k * 0.46;
     return {
       phase: 'fixing',
@@ -112,15 +152,16 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
       repairEndFrac: 1,
       rerunProgress: 0,
       rerunStemsShown: 0,
-      redStemsShown: 3,
+      redStemsShown: greenTarget,
     };
   }
-  if (ms < PHASE3_END) {
-    const p3 = (ms - PHASE2_END) / (PHASE3_END - PHASE2_END);
-    const openK = easeOutCubic(Math.min(1, p3 / 0.25));
+
+  if (ms < rerunEnd) {
+    const p3 = (ms - fixEnd) / Math.max(1, cfg.rerunMs);
+    const openK = easeOutCubic(Math.min(1, p3 / 0.28));
     const run1W = 0.54 - openK * 0.04;
     const repairEnd = 1 - openK * 0.14;
-    const rerunStemsShown = p3 >= 0.85 ? 3 : p3 >= 0.55 ? 2 : p3 >= 0.28 ? 1 : 0;
+    const rerunStemsShown = Math.min(greenTarget, Math.ceil(p3 * greenTarget));
     return {
       phase: 'rerunning',
       run1Progress: 1,
@@ -129,18 +170,19 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
       repairEndFrac: repairEnd,
       rerunProgress: p3,
       rerunStemsShown,
-      redStemsShown: 3,
+      redStemsShown: greenTarget,
     };
   }
+
   return {
     phase: 'passed',
     run1Progress: 1,
-    run1WidthFrac: 0.50,
-    repairStartFrac: 0.50,
+    run1WidthFrac: 0.5,
+    repairStartFrac: 0.5,
     repairEndFrac: 0.86,
     rerunProgress: 1,
-    rerunStemsShown: 3,
-    redStemsShown: 3,
+    rerunStemsShown: greenTarget,
+    redStemsShown: greenTarget,
   };
 }
 
@@ -230,7 +272,8 @@ function drawChecksGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
   }
 
   for (let i = 0; i < gf.redStemsShown; i += 1) {
-    const x = Math.round(RED_STEM_X[i]! * run1Right) + 0.5;
+    const rx = STEM_POSITIONS[i] ?? 0.45;
+    const x = Math.round(rx * run1Right) + 0.5;
     ctx.save();
     ctx.strokeStyle = 'rgba(239, 68, 68, 0.92)';
     ctx.lineWidth = 1;
@@ -285,20 +328,71 @@ function drawChecksGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
 
 export function GateChecksPanel() {
   const { vm } = useCockpit();
+  const activeSession = vm.activeSession;
   const activeSessionId = vm.state.activeSessionId;
-  const repairBanner = vm.telemetry.repairBanner;
+  const tracks: readonly LiveCheckTrack[] = vm.telemetry.sessionChecks;
+  const activeRun = vm.telemetry.activeRuns[activeSessionId];
+  const modelProf = getModelProfile(activeSession?.model ?? vm.state.orgConfig.defaultModel);
+  const effortProf = getEffortProfile(activeSession?.thinkingEffort ?? 'medium');
+
+  const sessionCards = useMemo(
+    () => vm.state.cards.filter((c) => c.sessionId === activeSessionId),
+    [vm.state.cards, activeSessionId],
+  );
   const isBlocked =
-    vm.telemetry.tracks.some((t) => t.statusLabel === 'Denied' || t.statusLabel === 'Refused') ||
-    vm.state.cards.some((c) => c.kind === 'step-up' && (c.status === 'denied' || c.status === 'expired'));
+    sessionCards.some((c) => c.kind === 'step-up' && (c.status === 'denied' || c.status === 'expired')) ||
+    vm.telemetry.tracks.some((t) => t.statusLabel === 'Denied' || t.statusLabel === 'Refused');
+  const totalFlags = tracks.reduce((sum, t) => sum + t.failIndices.length, 0);
+  const totalRepaired = tracks.reduce((sum, t) => sum + t.repairedIndices.length, 0);
+
+  const mode: OutcomeMode = isBlocked
+    ? 'blocked'
+    : totalFlags > 0
+      ? 'held'
+      : totalRepaired > 0
+        ? 'repaired'
+        : 'clean';
+
+  const run1Ms = Math.round(Math.max(1100, Math.min(3800, (40 / modelProf.checkThroughputPeak) * 2400)));
+  const fixMs = 1500;
+  const rerunMs = 1200;
+  const endMs =
+    mode === 'repaired'
+      ? run1Ms + fixMs + rerunMs + 120
+      : run1Ms + 120;
+
+  const cfg: TimelineConfig = useMemo(
+    () => ({
+      mode,
+      stemCount: mode === 'repaired' ? totalRepaired : totalFlags,
+      run1Ms,
+      fixMs,
+      rerunMs,
+      liveRunning: Boolean(activeRun),
+    }),
+    [mode, totalRepaired, totalFlags, run1Ms, activeRun],
+  );
+
+  const configSignature = [
+    activeSessionId,
+    activeSession?.model ?? '',
+    activeSession?.thinkingEffort ?? '',
+    activeSession?.allowedTools.join(',') ?? '',
+    activeSession?.enabledMcpServers.join(',') ?? '',
+    mode,
+    totalFlags,
+    totalRepaired,
+    activeRun?.startedAt ?? 0,
+  ].join('|');
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [reduced, setReduced] = useState(prefersReducedMotion);
-  const [cycleKey, setCycleKey] = useState(0);
-  const [elapsedMs, setElapsedMs] = useState(() => (prefersReducedMotion() ? PHASE3_END + 200 : 0));
+  const [replayCount, setReplayCount] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(() => (prefersReducedMotion() ? endMs : 0));
   const elapsedMsRef = useRef(elapsedMs);
   elapsedMsRef.current = elapsedMs;
-  const blockedRef = useRef(isBlocked);
-  blockedRef.current = isBlocked;
+  const cfgRef = useRef(cfg);
+  cfgRef.current = cfg;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -309,70 +403,76 @@ export function GateChecksPanel() {
   }, []);
 
   useEffect(() => {
-    setCycleKey((k) => k + 1);
-  }, [activeSessionId, repairBanner]);
-
-  useEffect(() => {
-    if (isBlocked || reduced) {
-      const staticMs = isBlocked ? PHASE1_END : PHASE3_END + 200;
-      elapsedMsRef.current = staticMs;
-      setElapsedMs(staticMs);
+    if (reduced || (mode === 'blocked' && !activeRun)) {
+      elapsedMsRef.current = endMs;
+      setElapsedMs(endMs);
       if (canvasRef.current) {
-        drawChecksGraph(canvasRef.current, computeGraphFrame(staticMs, isBlocked));
+        drawChecksGraph(canvasRef.current, computeGraphFrame(endMs, cfg));
       }
       return;
     }
+
     const start = performance.now();
     let raf = 0;
     const tick = (now: number) => {
-      const ms = (now - start) % CYCLE_HOLD;
+      const ms = now - start;
       elapsedMsRef.current = ms;
       setElapsedMs(ms);
       if (canvasRef.current) {
-        drawChecksGraph(canvasRef.current, computeGraphFrame(ms, false));
+        drawChecksGraph(canvasRef.current, computeGraphFrame(ms, cfg));
       }
-      raf = requestAnimationFrame(tick);
+      if (cfg.liveRunning || ms < endMs) {
+        raf = requestAnimationFrame(tick);
+      }
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [reduced, cycleKey, isBlocked]);
+  }, [reduced, configSignature, replayCount, endMs, cfg, mode, activeRun]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const paint = () => drawChecksGraph(canvas, computeGraphFrame(elapsedMsRef.current, blockedRef.current));
+    const paint = () => drawChecksGraph(canvas, computeGraphFrame(elapsedMsRef.current, cfgRef.current));
     paint();
     const ro = new ResizeObserver(paint);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [reduced, isBlocked]);
+  }, [reduced, configSignature]);
 
-  const gf = computeGraphFrame(elapsedMs, isBlocked);
+  const gf = computeGraphFrame(elapsedMs, cfg);
   const phase = gf.phase;
   const phase1P = gf.run1Progress;
+
+  const totalChecks = tracks.reduce((sum, t) => sum + t.count, 0);
+  const totalSec = Number(
+    Math.max(1.2, tracks.reduce((sum, t) => sum + t.durationSec, 0) * 0.42).toFixed(1),
+  );
 
   let passedChecks = 0;
   let failedChecks = 0;
   let completedChecks = 0;
 
-  const rows = TRACK_SPECS.map((spec) => {
+  const rows = tracks.map((spec) => {
     const localP =
       phase !== 'running'
         ? 1
         : Math.max(0, Math.min(1, (phase1P - spec.startT) / Math.max(0.01, spec.endT - spec.startT)));
     const filledCount = Math.floor(localP * spec.count);
     const isRunningNow = phase === 'running' && localP > 0 && localP < 1;
-    const hasFailedRow = spec.failIndices.length > 0;
+    const activeFlags = spec.failIndices.length > 0 ? spec.failIndices : spec.repairedIndices;
+    const hasRowIssue = activeFlags.length > 0;
 
     let rowFails = 0;
     const ticks = Array.from({ length: spec.count }, (_, idx) => {
       const failPos = spec.failIndices.indexOf(idx);
-      const isOrigFail = failPos !== -1;
+      const repPos = spec.repairedIndices.indexOf(idx);
+      const isPendingFail = failPos !== -1;
+      const isRepairedFail = repPos !== -1;
 
       if (phase === 'running') {
         if (idx < filledCount) {
           completedChecks += 1;
-          if (isOrigFail) {
+          if (isPendingFail || isRepairedFail) {
             failedChecks += 1;
             rowFails += 1;
             return { state: 'failed' as const, hadFail: false };
@@ -386,9 +486,9 @@ export function GateChecksPanel() {
         return { state: 'rest' as const, hadFail: false };
       }
 
-      if (phase === 'fixing' || phase === 'blocked') {
+      if (phase === 'held' || phase === 'fixing' || phase === 'blocked') {
         completedChecks += 1;
-        if (isOrigFail) {
+        if (isPendingFail || isRepairedFail) {
           failedChecks += 1;
           rowFails += 1;
           return { state: 'failed' as const, hadFail: false };
@@ -398,8 +498,13 @@ export function GateChecksPanel() {
       }
 
       completedChecks += 1;
-      if (isOrigFail) {
-        const fixedNow = phase === 'passed' || failPos < gf.rerunStemsShown;
+      if (isPendingFail) {
+        failedChecks += 1;
+        rowFails += 1;
+        return { state: 'failed' as const, hadFail: false };
+      }
+      if (isRepairedFail) {
+        const fixedNow = phase === 'passed' || repPos < gf.rerunStemsShown;
         if (fixedNow) {
           passedChecks += 1;
           return { state: 'done' as const, hadFail: true };
@@ -419,44 +524,49 @@ export function GateChecksPanel() {
         : localP > 0
           ? `${elapsedRow.toFixed(1)}s`
           : '';
-    const dimmed = (phase === 'fixing' || phase === 'rerunning') && !hasFailedRow;
-    const activeRow = isRunningNow || ((phase === 'fixing' || phase === 'rerunning') && hasFailedRow);
+    const dimmed = (phase === 'fixing' || phase === 'rerunning') && !hasRowIssue;
+    const activeRow = isRunningNow || ((phase === 'fixing' || phase === 'rerunning') && hasRowIssue);
 
     return { spec, ticks, rowFails, statusText, dimmed, activeRow };
   });
 
   const displayElapsed =
     phase === 'running'
-      ? (phase1P * 12.4).toFixed(1)
-      : phase === 'fixing' || phase === 'blocked'
-        ? '12.4'
-        : phase === 'rerunning'
-          ? (12.4 + gf.rerunProgress * 0.9).toFixed(1)
-          : '13.3';
+      ? (phase1P * totalSec).toFixed(1)
+      : phase === 'rerunning'
+        ? (totalSec + gf.rerunProgress * 0.7).toFixed(1)
+        : mode === 'repaired' && phase === 'passed'
+          ? (totalSec + 0.7).toFixed(1)
+          : totalSec.toFixed(1);
 
   const currentCurveIdx = Math.min(CURVE_SAMPLES.length - 1, Math.floor(phase1P * (CURVE_SAMPLES.length - 1)));
-  const liveRate = Math.round((CURVE_SAMPLES[currentCurveIdx] ?? 0) * 40);
+  const liveRate = Math.round((CURVE_SAMPLES[currentCurveIdx] ?? 0) * modelProf.checkThroughputPeak);
   const rateLabel =
     phase === 'running'
       ? `${liveRate}/s`
       : phase === 'rerunning'
-        ? `${gf.rerunStemsShown * 4}/s`
+        ? `${Math.max(4, gf.rerunStemsShown * Math.round(modelProf.checkThroughputPeak / 8))}/s`
         : phase === 'blocked'
           ? 'halted'
-          : 'peak 40/s';
+          : phase === 'held'
+            ? 'awaiting gate'
+            : `peak ${modelProf.checkThroughputPeak}/s`;
 
-  const headingTitle =
-    phase === 'blocked'
+  const headingTitle = activeRun
+    ? `Running · ${activeRun.toolName ?? 'Gate'}`
+    : phase === 'blocked'
       ? 'Blocked by Gate'
-      : phase === 'running'
-        ? 'Running gate checks'
-        : phase === 'fixing'
-          ? 'Fixing 3 policy checks'
-          : phase === 'rerunning'
-            ? `Rerunning ${Math.max(1, failedChecks)} ${failedChecks === 1 ? 'check' : 'checks'}`
-            : 'All checks passed';
+      : phase === 'held'
+        ? `${failedChecks} ${failedChecks === 1 ? 'check' : 'checks'} held at Gate`
+        : phase === 'running'
+          ? 'Running gate checks'
+          : phase === 'fixing'
+            ? 'Applying approved plan'
+            : phase === 'rerunning'
+              ? `Verifying ${Math.max(1, failedChecks)} ${failedChecks === 1 ? 'check' : 'checks'}`
+              : 'All checks passed';
 
-  const repairReading = phase === 'fixing' && elapsedMs < PHASE1_END + 1350;
+  const repairReading = phase === 'fixing' && elapsedMs < run1Ms + 650;
   const showRepairOverlay = gf.repairEndFrac - gf.repairStartFrac > 0.14;
 
   return (
@@ -467,13 +577,20 @@ export function GateChecksPanel() {
           className={phase === 'passed' ? 'tv-icon is-clear' : 'tv-icon'}
           title="Replay policy check run"
           aria-label="Replay policy check run"
-          onClick={() => setCycleKey((k) => k + 1)}
+          onClick={() => setReplayCount((k) => k + 1)}
         >
           {phase === 'blocked' ? (
             <span className="tv-blocked-badge" aria-hidden="true">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </span>
+          ) : phase === 'held' ? (
+            <span className="tv-held-badge" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="7" x2="12" y2="13" />
+                <circle cx="12" cy="17" r="1" fill="currentColor" />
               </svg>
             </span>
           ) : phase === 'passed' ? (
@@ -487,7 +604,13 @@ export function GateChecksPanel() {
               <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
             </svg>
           ) : (
-            <ThinkingOrb state={phase === 'rerunning' ? 'solving' : 'working'} size={20} theme="dark" />
+            <ThinkingOrb
+              state={activeRun ? activeRun.phase : phase === 'rerunning' ? 'solving' : 'working'}
+              speed={modelProf.orbSpeed}
+              dots={effortProf.orbDotDensity}
+              size={20}
+              theme="auto"
+            />
           )}
         </button>
 
@@ -511,7 +634,7 @@ export function GateChecksPanel() {
         <span className="tv-mono">{rateLabel}</span>
       </div>
 
-      <div className="tv-graph" role="img" aria-label="Live gate policy checks throughput graph with repair and rerun lanes">
+      <div className="tv-graph" role="img" aria-label="Live gate policy checks throughput graph">
         <canvas ref={canvasRef} />
         {showRepairOverlay && (
           <div
@@ -525,7 +648,7 @@ export function GateChecksPanel() {
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
               </svg>
-              <span>{phase === 'passed' ? 'Fixed signon.tf' : 'Fixing signon.tf'}</span>
+              <span>{phase === 'passed' ? 'Verified signon.tf' : 'Updating signon.tf'}</span>
             </div>
             <div className="tv-repair-diff">
               {repairReading ? (
@@ -533,8 +656,8 @@ export function GateChecksPanel() {
               ) : (
                 <>
                   <span className="tv-repair-file">signon.tf</span>
-                  <span className="tv-diff-add">+6</span>
-                  <span className="tv-diff-del">-2</span>
+                  <span className="tv-diff-add">+4</span>
+                  <span className="tv-diff-del">-3</span>
                 </>
               )}
             </div>
@@ -545,11 +668,11 @@ export function GateChecksPanel() {
       <div className="tv-caption tv-foot">
         <span>
           {phase === 'running'
-            ? `${completedChecks} checks · ${displayElapsed}s`
-            : `Run 1 · ${TOTAL_CHECKS} checks · 12.4s`}
+            ? `${completedChecks}/${totalChecks} checks · ${displayElapsed}s`
+            : `${totalChecks} checks · ${totalSec.toFixed(1)}s`}
         </span>
-        {(phase === 'rerunning' || phase === 'passed') && (
-          <span>Rerun · {(gf.rerunProgress * 0.9).toFixed(1)}s</span>
+        {(phase === 'rerunning' || (mode === 'repaired' && phase === 'passed')) && (
+          <span>Verified · {(gf.rerunProgress * 0.7).toFixed(1)}s</span>
         )}
       </div>
 

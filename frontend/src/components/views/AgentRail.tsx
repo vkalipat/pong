@@ -5,7 +5,8 @@ import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
-import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { SettingsTabId } from '../modals';
 import { isCardActionablyPending, maxPendingStepUpExpiry, useLiveClock } from './AgentChatView';
 import { SlackIcon } from './WorkspaceHeader';
@@ -29,6 +30,7 @@ export function AgentRail({
   onOpenSettings,
 }: AgentRailProps) {
   const { controller, vm } = useCockpit();
+  const { theme, toggleTheme } = useTheme();
   const { sessions, activeSessionId, cards, orgConfig } = vm.state;
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -167,7 +169,7 @@ export function AgentRail({
           className="hl-agent-liquid"
           blur={4}
           contrast={22}
-          fill="#ffffff"
+          fill={liquidFillForTheme(theme)}
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
         >
           {selRect && (
@@ -246,15 +248,28 @@ export function AgentRail({
                   onDoubleClick={() => beginRename(s.id, title)}
                 >
                   <span className="hl-bot-wrap" aria-hidden="true">
-                    <BotAvatar
-                      type={avatarTypeForSession(s)}
-                      state={avatarStateForSession(s.status)}
-                      color={bg.horizonHex}
-                      shading="plastic"
-                      size={26}
-                      theme="dark"
-                      interactive={selected}
-                    />
+                    {(() => {
+                      const ap = avatarPropsForSession(
+                        s,
+                        vm.telemetry.activeRuns[s.id],
+                        s.id === activeSessionId ? vm.state.composer.voiceStatus : undefined,
+                      );
+                      return (
+                        <BotAvatar
+                          type={ap.type}
+                          state={ap.state}
+                          speed={ap.speed}
+                          whirl={ap.whirl}
+                          glasses={ap.glasses}
+                          headphones={ap.headphones}
+                          color={bg.horizonHex}
+                          shading="plastic"
+                          size={26}
+                          theme="auto"
+                          interactive={selected}
+                        />
+                      );
+                    })()}
                   </span>
                   {isEditing ? (
                     <input
@@ -308,6 +323,24 @@ export function AgentRail({
       <div className="hl-user-row">
         <span className="hl-user-name">{orgConfig.userDisplayName || 'Demo Owner'}</span>
         <div className="hl-foot-group">
+          <button
+            className="hl-foot-btn hl-theme-btn"
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'light' ? 'Switch to dark liquid glass' : 'Switch to light liquid glass'}
+            aria-label={theme === 'light' ? 'Switch to dark liquid glass' : 'Switch to light liquid glass'}
+          >
+            {theme === 'light' ? (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            ) : (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            )}
+          </button>
           <button
             className="hl-foot-btn"
             type="button"

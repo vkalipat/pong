@@ -190,6 +190,7 @@ export interface AskCard {
   readonly options: readonly AskCardOption[];
   readonly status: 'pending' | 'answered';
   readonly selectedOptionId?: string;
+  readonly responseNote?: string;
   readonly answeredAt?: string;
   readonly createdAt: string;
 }
@@ -232,6 +233,8 @@ export interface StepUpCard {
   readonly pingOneTokenFingerprint?: string;
   readonly usedAt?: string;
   readonly readbackSummary?: string;
+  readonly excludedChangeIds?: readonly string[];
+  readonly operatorNote?: string;
 }
 
 export type DecisionCard = AskCard | StepUpCard;

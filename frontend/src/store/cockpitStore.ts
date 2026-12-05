@@ -304,6 +304,10 @@ export class CockpitStore {
     this.patchSession(sessionId, { thinkingEffort });
   }
 
+  updateSessionStatus(sessionId: string, status: AgentSession['status']): void {
+    this.patchSession(sessionId, { status });
+  }
+
   updateSessionHarnessMode(sessionId: string, harnessMode: AgentHarnessMode): void {
     const session = this.state.sessions.find((s) => s.id === sessionId);
     if (!session) return;

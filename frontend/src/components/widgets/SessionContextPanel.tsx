@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { useCockpit, type ContextSlice } from '../../lib/cockpitController';
 
-const SOFT_WINDOW = 200_000;
 const PITCH = 4.5;
 const DOT = 2.5;
 const BG_DOT = 2;
@@ -12,15 +11,7 @@ const FX_LIFT = 56;
 const SWEEP_MS = 1100;
 const TWEEN_MS = 800;
 
-const SLICE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  system: 'PingOne Policy',
-  mcp: 'Gate Schemas',
-  conversation: 'Agent Thread',
-  tools: 'Terraform Plan',
-  cached: 'Cached Rules',
-};
-
-const displayLabel = (s: ContextSlice) => SLICE_DISPLAY_NAMES[s.id] ?? s.label;
+const displayLabel = (s: ContextSlice) => s.label;
 
 interface Ember {
   x: number;
@@ -91,9 +82,9 @@ function SliceIcon({ slice }: { slice: ContextSlice }) {
 
 export function SessionContextPanel() {
   const { controller, vm } = useCockpit();
-  const { contextSlices: slices, contextMax, compacted } = vm.telemetry;
+  const { contextSlices: slices, softWindow, contextMax, compacted } = vm.telemetry;
   const total = useMemo(() => slices.reduce((sum, s) => sum + s.tokens, 0), [slices]);
-  const window_ = total <= SOFT_WINDOW ? SOFT_WINDOW : contextMax;
+  const window_ = total <= softWindow ? softWindow : contextMax;
   const reclaimable = useMemo(() => slices.filter((s) => s.reclaimable).reduce((sum, s) => sum + s.tokens, 0), [slices]);
 
   const barRef = useRef<HTMLCanvasElement>(null);
@@ -412,6 +403,7 @@ export function SessionContextPanel() {
             <span className="sc-status-size" style={{ color: focusSlice.color }}>
               {formatTokens(focusSlice.tokens)}
             </span>
+            <span className="sc-status-detail">{focusSlice.detail}</span>
           </>
         ) : compacted && freed !== null ? (
           <>

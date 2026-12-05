@@ -168,9 +168,12 @@ export function buildPixelTiles(
   return tiles;
 }
 
-/** Guaranteed high-contrast luminous 6-stop palette for 4px pixel flight over dark frosted glass. */
+/** Theme-adaptive high-contrast 6-stop palette for 4px pixel flight over light or dark liquid glass. */
 export function resolvePixelAccentPalette(): readonly string[] {
-  return ['#2dd4bf', '#5eead4', '#38bdf8', '#7dd3fc', '#bae6fd', '#f8fafc'];
+  const isLight = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
+  return isLight
+    ? ['#0d9488', '#0284c7', '#0f766e', '#2563eb', '#14b8a6', '#18181b']
+    : ['#2dd4bf', '#5eead4', '#38bdf8', '#7dd3fc', '#bae6fd', '#f8fafc'];
 }
 
 function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -212,12 +215,18 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
   if (!ctx) return null;
   ctx.scale(dpr, dpr);
 
+  const isLight = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
   const cs = getComputedStyle(menuEl);
   const borderRadius = Number.parseFloat(cs.borderTopLeftRadius) || 8;
-  const bg = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : 'rgba(12, 15, 19, 0.94)';
-  const border = cs.borderColor || 'rgba(255, 255, 255, 0.14)';
+  const bg =
+    cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)'
+      ? cs.backgroundColor
+      : isLight
+        ? 'rgba(252, 253, 255, 0.94)'
+        : 'rgba(12, 15, 19, 0.94)';
+  const border = cs.borderColor || (isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)');
 
-  // 1. Base frosted dark glass surface & crisp 1px border
+  // 1. Base frosted glass surface & crisp 1px border
   drawRoundedRectPath(ctx, 0.5, 0.5, width - 1, height - 1, borderRadius);
   ctx.fillStyle = bg;
   ctx.fill();
@@ -234,7 +243,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
   for (const sep of menuEl.querySelectorAll<HTMLElement>('.iv-pop-sep')) {
     const r = sep.getBoundingClientRect();
     if (r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.1)';
     ctx.fillRect(r.left - menuRect.left, r.top - menuRect.top, r.width, Math.max(1, r.height));
   }
 
@@ -243,7 +252,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const r = row.getBoundingClientRect();
     if (r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
     drawRoundedRectPath(ctx, r.left - menuRect.left, r.top - menuRect.top, r.width, r.height, 4);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.055)';
     ctx.fill();
   }
 
@@ -299,8 +308,10 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     }
   }
 
-  // 5. Labels, headings, and effort slider elements
-  const textEls = menuEl.querySelectorAll<HTMLElement>('.pop-label, .panel-title-wrap, .mono-val, .gb-title, .gb-ends span, .gb-rec span');
+  // 5. Labels, headings, and individual effort slider text spans (zero shift on reveal)
+  const textEls = menuEl.querySelectorAll<HTMLElement>(
+    '.pop-label, .panel-title-wrap, .mono-val, .gb-title-key, .gb-level, .gb-ends span, .gb-rec span',
+  );
   for (const el of textEls) {
     const text = el.textContent?.trim();
     if (!text) continue;
@@ -309,16 +320,19 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const tcs = getComputedStyle(el);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(r.left - menuRect.left, r.top - menuRect.top - 2, r.width + 2, r.height + 4);
+    ctx.rect(r.left - menuRect.left - 1, r.top - menuRect.top - 2, r.width + 4, r.height + 4);
     ctx.clip();
     ctx.font = `${tcs.fontWeight || '400'} ${tcs.fontSize || '12px'} ${tcs.fontFamily || "'Mona Sans', sans-serif"}`;
-    ctx.fillStyle = tcs.color || 'rgba(244, 244, 245, 0.86)';
+    if ('letterSpacing' in ctx && tcs.letterSpacing && tcs.letterSpacing !== 'normal') {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = tcs.letterSpacing;
+    }
+    ctx.fillStyle = tcs.color || (isLight ? '#09090b' : 'rgba(244, 244, 245, 0.86)');
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, r.left - menuRect.left, r.top - menuRect.top + r.height / 2);
+    ctx.fillText(text, r.left - menuRect.left, r.top - menuRect.top + r.height / 2 + 0.5);
     ctx.restore();
   }
 
-  // 5b. Reasoning effort slider track (when hosted inside Effort popover)
+  // 5b. Reasoning effort slider track, stop dots, and glowing thumb (when hosted inside Effort popover)
   for (const track of menuEl.querySelectorAll<HTMLElement>('.gb-track')) {
     const r = track.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0 || r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
@@ -326,12 +340,27 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const ty = r.top - menuRect.top;
     ctx.save();
     drawRoundedRectPath(ctx, tx, ty, r.width, r.height, 6);
-    ctx.fillStyle = 'rgba(8, 11, 15, 0.72)';
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.90)';
     ctx.fill();
     ctx.clip();
     const fillCanvas = track.querySelector<HTMLCanvasElement>('.gb-fill');
     if (fillCanvas && fillCanvas.width > 0 && fillCanvas.height > 0) {
       ctx.drawImage(fillCanvas, tx, ty, r.width, r.height);
+    }
+    for (const stop of track.querySelectorAll<HTMLElement>('.gb-stop')) {
+      const sr = stop.getBoundingClientRect();
+      ctx.fillStyle = stop.classList.contains('is-notch') ? 'rgba(255, 255, 255, 0.55)' : 'rgba(255, 255, 255, 0.36)';
+      ctx.fillRect(sr.left - menuRect.left, sr.top - menuRect.top, Math.max(2, sr.width), Math.max(2, sr.height));
+    }
+    const thumb = track.querySelector<HTMLElement>('.gb-thumb');
+    if (thumb) {
+      const tr = thumb.getBoundingClientRect();
+      const tcx = tr.left - menuRect.left + tr.width / 2;
+      const tcy = tr.top - menuRect.top + tr.height / 2;
+      ctx.beginPath();
+      ctx.arc(tcx, tcy, 8.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#2dd4bf';
+      ctx.fill();
     }
     ctx.restore();
     drawRoundedRectPath(ctx, tx + 0.5, ty + 0.5, r.width - 1, r.height - 1, 6);
@@ -348,14 +377,14 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const sy = r.top - menuRect.top;
     const isOn = sw.classList.contains('on');
     drawRoundedRectPath(ctx, sx, sy, r.width, r.height, r.height / 2);
-    ctx.fillStyle = isOn ? '#14b8a6' : 'rgba(255, 255, 255, 0.16)';
+    ctx.fillStyle = isOn ? '#0d9488' : (isLight ? 'rgba(15, 23, 42, 0.18)' : 'rgba(255, 255, 255, 0.16)');
     ctx.fill();
     const knobR = Math.max(3, (r.height - 4) / 2);
     const kx = isOn ? sx + r.width - 2 - knobR : sx + 2 + knobR;
     const ky = sy + r.height / 2;
     ctx.beginPath();
     ctx.arc(kx, ky, knobR, 0, Math.PI * 2);
-    ctx.fillStyle = isOn ? '#ffffff' : '#e4e4e7';
+    ctx.fillStyle = '#ffffff';
     ctx.fill();
   }
 
@@ -366,7 +395,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const cx = r.left - menuRect.left;
     const cy = r.top - menuRect.top;
     ctx.save();
-    ctx.strokeStyle = '#5eead4';
+    ctx.strokeStyle = isLight ? '#0d9488' : '#5eead4';
     ctx.lineWidth = 1.8;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -380,7 +409,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
 
   ctx.restore();
 
-  // Compute ink mask so tiles containing bright text, toggles, or borders carry extra crisp pixel sparks
+  // Compute ink mask so tiles containing text, toggles, or borders carry crisp pixel sparks
   const cols = Math.max(1, Math.ceil(width / PIXEL_TILE_SIZE));
   const rows = Math.max(1, Math.ceil(height / PIXEL_TILE_SIZE));
   const inkMask = new Array<boolean>(cols * rows).fill(false);
@@ -393,7 +422,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
         const py = Math.min(canvas.height - 1, Math.round((row * PIXEL_TILE_SIZE + 2) * dpr));
         const i = py * stride + px * 4;
         const lum = 0.299 * imgData[i]! + 0.587 * imgData[i + 1]! + 0.114 * imgData[i + 2]!;
-        if (lum > 46) inkMask[row * cols + col] = true;
+        if (isLight ? lum < 210 : lum > 46) inkMask[row * cols + col] = true;
       }
     }
   } catch {

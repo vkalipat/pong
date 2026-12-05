@@ -47,6 +47,14 @@ import {
 } from './gateEngine';
 import { parseAndRouteSlackMention } from './slackIntegration';
 import { appendTrailEntry, verifyTrailChain } from './trailChain';
+import {
+  buildSessionCheckSpecs,
+  computeSessionContext,
+  getModelProfile,
+  planAgentTurn,
+  type ActiveAgentRun,
+  type LiveCheckTrack,
+} from './runtimeEngine';
 
 export interface CallTrack {
   readonly id: string;
@@ -78,8 +86,11 @@ export interface TelemetrySnapshot {
   readonly tracks: readonly CallTrack[];
   readonly repairBanner?: string;
   readonly contextMax: number;
+  readonly softWindow: number;
   readonly contextSlices: readonly ContextSlice[];
   readonly compacted: boolean;
+  readonly sessionChecks: readonly LiveCheckTrack[];
+  readonly activeRuns: Readonly<Record<string, ActiveAgentRun>>;
   readonly trailVerification: TrailVerificationResult;
   readonly trailRevision: number;
   readonly verifiedTrailRevision: number;
@@ -176,6 +187,9 @@ export class CockpitController {
   private snapshot: CockpitViewModel;
   private cleanTrailBackup: readonly TrailEntry[] | null = null;
   private trailQueue: Promise<unknown> = Promise.resolve();
+  private readonly compactedSessions = new Set<string>();
+  private readonly runTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+  private readonly runGen = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
   private readonly nowMs: () => number;
   private initialized = false;
@@ -189,8 +203,11 @@ export class CockpitController {
       throughput: defaultThroughput(),
       tracks: defaultCallTracks(),
       contextMax: 1_000_000,
+      softWindow: 200_000,
       contextSlices: defaultContextSlices(),
       compacted: false,
+      sessionChecks: [],
+      activeRuns: {},
       trailVerification: { valid: true, checkedCount: 0 },
       trailRevision: 0,
       verifiedTrailRevision: -1,
@@ -199,6 +216,13 @@ export class CockpitController {
     };
     this.snapshot = this.buildViewModel();
     this.store.subscribe(() => this.emit());
+  }
+
+  dispose(): void {
+    for (const timers of this.runTimers.values()) {
+      for (const t of timers) clearTimeout(t);
+    }
+    this.runTimers.clear();
   }
 
   getSnapshot = (): CockpitViewModel => this.snapshot;
@@ -422,25 +446,63 @@ export class CockpitController {
   // --- Gate & Decision Card Actions ---
 
   /**
-   * Frontend-only simulated PingOne step-up approval for local demos.
+   * Local PingOne step-up approval (supports excluding specific planned changes and attaching an operator note).
    * When wired to the Pong server, the server verifies the PingOne ID token,
    * recomputes the saved plan SHA-256, and atomically claims `usedAt` before applying.
    */
-  async approveStepUp(cardId: string): Promise<{ ok: boolean; reason?: string }> {
+  async approveStepUp(
+    cardId: string,
+    options?: { readonly note?: string; readonly excludedChangeIds?: readonly string[] },
+  ): Promise<{ ok: boolean; reason?: string }> {
     const card = this.store.getState().cards.find((c): c is StepUpCard => c.id === cardId && c.kind === 'step-up');
     if (!card) return { ok: false, reason: 'Step-up card not found' };
 
+    const excludedSet = new Set(options?.excludedChangeIds ?? []);
+    const keptChanges = card.changes.filter((c) => !excludedSet.has(c.id));
+    const excludedChanges = card.changes.filter((c) => excludedSet.has(c.id));
+    if (keptChanges.length === 0) {
+      return { ok: false, reason: 'Select at least one change to approve, or deny the plan.' };
+    }
+
+    const note = options?.note?.trim();
     const now = this.nowMs();
+    const scopedSummary =
+      excludedChanges.length > 0
+        ? `Scoped approval: applied ${keptChanges.length}/${card.changes.length} changes in ${card.environment}; excluded ${excludedChanges.map((c) => c.resource).join(', ')}${note ? ` · Note: "${note}"` : ''}.`
+        : `Approved locally: ${keptChanges.length} planned changes in ${card.environment}${note ? ` · Note: "${note}"` : ''}.`;
+
     const outcome = approveAndApplyStepUp(card, {
       providedPlanSha256: card.planSha256,
       approverEmail: card.ownerEmail,
       pingOneTokenFingerprint: `sim_p1_idtok_${card.bindingCode.toLowerCase()}_${now.toString(36).slice(-4)}`,
       now,
-      readbackSummary: `Simulated local approval: ${card.changes.length} planned changes in ${card.environment} (connect Pong backend for live PingOne CIBA readback).`,
+      readbackSummary: scopedSummary,
     });
 
     const applied = outcome.decision === 'step-up-approved';
-    this.store.updateDecisionCard(cardId, () => outcome.card);
+    const nextCard: StepUpCard = applied
+      ? {
+          ...outcome.card,
+          changes: keptChanges,
+          dangerFlags: keptChanges.flatMap((c) => (c.dangerFlag ? [c.dangerFlag] : [])),
+          ...(excludedChanges.length > 0 ? { excludedChangeIds: excludedChanges.map((c) => c.id) } : {}),
+          ...(note ? { operatorNote: note } : {}),
+        }
+      : outcome.card;
+    this.store.updateDecisionCard(cardId, () => nextCard);
+    if (applied) {
+      this.syncSessionStatusAfterCardResolution(card.sessionId, 'done');
+      if (excludedChanges.length > 0 || note) {
+        this.store.appendMessage(card.sessionId, {
+          id: `msg-gate-approve-${now}`,
+          role: 'gate',
+          author: 'PingOne Gate',
+          text: scopedSummary,
+          timestamp: new Date(now).toISOString(),
+        });
+      }
+    }
+
     const verification = await this.enqueueTrailAppend([
       {
         id: `trail-approve-${card.bindingCode}-${now}`,
@@ -450,13 +512,13 @@ export class CockpitController {
         owner: card.ownerEmail,
         tool: 'apply_tenant_description',
         summary: applied
-          ? `Simulated local step-up approval (${card.bindingCode}) for ${card.environment}`
+          ? `${excludedChanges.length > 0 ? 'Scoped step-up approval' : 'Step-up approval'} (${card.bindingCode}) for ${card.environment}${excludedChanges.length > 0 ? ` · excluded ${excludedChanges.map((c) => c.resource).join(', ')}` : ''}${note ? ` · "${note}"` : ''}`
           : `Step-up approval refused (${outcome.decision}): ${outcome.reason}`,
         planSha256: card.planSha256,
         decision: outcome.decision,
         cibaRequestId: card.cibaRequestId,
         pingOneTokenFingerprint: outcome.card.pingOneTokenFingerprint,
-        readbackSummary: outcome.card.readbackSummary,
+        readbackSummary: nextCard.readbackSummary,
       },
     ]);
 
@@ -465,22 +527,40 @@ export class CockpitController {
       trailTampered: this.cleanTrailBackup !== null,
       repairBanner: undefined,
       tracks: this.telemetry.tracks.map((t) =>
-        t.id === 'trk-ciba' ? { ...t, pct: 100, tone: applied ? 'green' : 'red', statusLabel: applied ? 'Simulated' : 'Refused' } : t,
+        t.id === 'trk-ciba' ? { ...t, pct: 100, tone: applied ? 'green' : 'red', statusLabel: applied ? 'Approved' : 'Refused' } : t,
       ),
       lastNotice: applied
-        ? `Simulated local approval for ${card.bindingCode} · trail hash updated`
+        ? `${excludedChanges.length > 0 ? 'Scoped approval' : 'Approved'} ${card.bindingCode} · trail hash updated`
         : outcome.reason,
     });
     return { ok: applied, reason: outcome.reason };
   }
 
-  async denyStepUpCard(cardId: string): Promise<boolean> {
+  async denyStepUpCard(cardId: string, note?: string): Promise<boolean> {
     const card = this.store.getState().cards.find((c): c is StepUpCard => c.id === cardId && c.kind === 'step-up');
     if (!card) return false;
 
+    const cleanNote = note?.trim();
     const now = this.nowMs();
     const outcome = denyStepUp(card, now);
-    this.store.updateDecisionCard(cardId, () => outcome.card);
+    const nextCard: StepUpCard = {
+      ...outcome.card,
+      readbackSummary: cleanNote
+        ? `Zero writes applied; Gate blocked deploy. Reason: "${cleanNote}"`
+        : 'Zero writes applied; Gate blocked deploy.',
+      ...(cleanNote ? { operatorNote: cleanNote } : {}),
+    };
+    this.store.updateDecisionCard(cardId, () => nextCard);
+    this.syncSessionStatusAfterCardResolution(card.sessionId, 'blocked');
+    if (cleanNote) {
+      this.store.appendMessage(card.sessionId, {
+        id: `msg-gate-deny-${now}`,
+        role: 'gate',
+        author: 'PingOne Gate',
+        text: `Denied step-up ${card.bindingCode}: "${cleanNote}". Zero writes applied to ${card.environment}.`,
+        timestamp: new Date(now).toISOString(),
+      });
+    }
 
     const verification = await this.enqueueTrailAppend([
       {
@@ -490,11 +570,11 @@ export class CockpitController {
         crewName: card.crewName,
         owner: card.ownerEmail,
         tool: 'apply_tenant_description',
-        summary: `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}`,
+        summary: `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}${cleanNote ? ` · "${cleanNote}"` : ''}`,
         planSha256: card.planSha256,
         decision: outcome.decision,
         cibaRequestId: card.cibaRequestId,
-        readbackSummary: 'Zero writes applied; Gate blocked deploy.',
+        readbackSummary: nextCard.readbackSummary,
       },
     ]);
 
@@ -510,15 +590,69 @@ export class CockpitController {
     return outcome.decision === 'step-up-denied';
   }
 
-  async answerAsk(cardId: string, optionId: string): Promise<boolean> {
+  async requestCardRevision(cardId: string, directive: string): Promise<boolean> {
+    const clean = directive.trim();
+    const card = this.store.getState().cards.find((c) => c.id === cardId);
+    if (!card || !clean) return false;
+
+    const now = this.nowMs();
+    const summary =
+      card.kind === 'step-up'
+        ? `Revision requested for step-up ${card.bindingCode}: "${clean}"`
+        : `Revision note on "${card.title}": "${clean}"`;
+
+    if (card.kind === 'step-up' && card.status === 'pending') {
+      const outcome = denyStepUp(card, now);
+      this.store.updateDecisionCard(cardId, () => ({
+        ...outcome.card,
+        operatorNote: clean,
+        readbackSummary: `Held for revision: "${clean}"`,
+      }));
+    } else if (card.kind === 'ask' && card.status === 'pending') {
+      const reviseOpt =
+        card.options.find((o) => /revise|edit/i.test(o.id) || /revise|edit/i.test(o.label)) ?? card.options[0];
+      if (reviseOpt) {
+        const res = answerAskCard(card, reviseOpt.id, new Date(now).toISOString());
+        if (res.ok) {
+          this.store.updateDecisionCard(cardId, () => ({ ...res.card, responseNote: clean }));
+        }
+      }
+    }
+
+    const verification = await this.enqueueTrailAppend([
+      {
+        id: `trail-revise-${cardId}-${now}`,
+        timestamp: new Date(now).toISOString(),
+        crewId: card.crewId,
+        crewName: card.crewName,
+        owner: this.store.getState().orgConfig.userEmail,
+        tool: card.kind === 'step-up' ? 'apply_tenant_description' : 'ask_human',
+        summary,
+        decision: card.kind === 'step-up' ? 'step-up-denied' : 'ask-card',
+      },
+    ]);
+    this.setTelemetry({
+      trailVerification: verification,
+      trailTampered: this.cleanTrailBackup !== null,
+      lastNotice: summary,
+    });
+    this.executePromptForSession(card.sessionId, `Revise plan: ${clean}`);
+    return true;
+  }
+
+  async answerAsk(cardId: string, optionId: string, note?: string): Promise<boolean> {
     const card = this.store.getState().cards.find((c) => c.id === cardId && c.kind === 'ask');
     if (!card || card.kind !== 'ask') return false;
 
+    const cleanNote = note?.trim();
     const now = this.nowMs();
     const result = answerAskCard(card, optionId, new Date(now).toISOString());
     if (!result.ok) return false;
 
-    this.store.updateDecisionCard(cardId, () => result.card);
+    const answeredCard = cleanNote ? { ...result.card, responseNote: cleanNote } : result.card;
+    this.store.updateDecisionCard(cardId, () => answeredCard);
+    this.syncSessionStatusAfterCardResolution(card.sessionId, 'idle');
+
     const chosen = card.options.find((o) => o.id === optionId)?.label ?? optionId;
     const verification = await this.enqueueTrailAppend([
       {
@@ -528,15 +662,21 @@ export class CockpitController {
         crewName: card.crewName,
         owner: this.store.getState().orgConfig.userEmail,
         tool: 'ask_human',
-        summary: `Clicked "${chosen}" on card "${card.title}"`,
+        summary: cleanNote
+          ? `Selected "${chosen}" on "${card.title}" with directive: "${cleanNote}"`
+          : `Clicked "${chosen}" on card "${card.title}"`,
         decision: 'ask-card',
       },
     ]);
     this.setTelemetry({
       trailVerification: verification,
       trailTampered: this.cleanTrailBackup !== null,
-      lastNotice: `Recorded "${chosen}" for ${card.title}`,
+      lastNotice: cleanNote ? `Recorded "${chosen}" with note for ${card.title}` : `Recorded "${chosen}" for ${card.title}`,
     });
+
+    if (cleanNote) {
+      this.executePromptForSession(card.sessionId, `${chosen}: ${cleanNote}`);
+    }
     return true;
   }
 
@@ -673,93 +813,315 @@ export class CockpitController {
   }
 
   sendPrompt(rawText: string): void {
-    const trimmed = rawText.trim();
-    if (!trimmed) return;
     const state = this.store.getState();
     const session = getActiveSession(state);
     if (!session) return;
+    this.store.updateComposer({ draft: '', liveTranscript: '' });
+    this.executePromptForSession(session.id, rawText);
+  }
+
+  sendDirectiveToSession(sessionId: string, rawText: string): void {
+    this.executePromptForSession(sessionId, rawText);
+  }
+
+  private clearSessionTimers(sessionId: string): void {
+    const timers = this.runTimers.get(sessionId);
+    if (timers) {
+      for (const t of timers) clearTimeout(t);
+      this.runTimers.delete(sessionId);
+    }
+  }
+
+  private syncSessionStatusAfterCardResolution(sessionId: string, fallback: AgentSession['status']): void {
+    const remaining = this.store.getState().cards.filter((c) => c.sessionId === sessionId && c.status === 'pending');
+    const nextStatus: AgentSession['status'] = remaining.some((c) => c.kind === 'step-up')
+      ? 'waiting-step-up'
+      : remaining.some((c) => c.kind === 'ask')
+        ? 'waiting-human'
+        : fallback;
+    this.store.updateSessionStatus(sessionId, nextStatus);
+  }
+
+  private setActiveRun(sessionId: string, run: ActiveAgentRun | null): void {
+    const nextRuns = { ...this.telemetry.activeRuns };
+    if (run) nextRuns[sessionId] = run;
+    else delete nextRuns[sessionId];
+    this.setTelemetry({ activeRuns: nextRuns });
+  }
+
+  /** Executes an adaptive, tool-aware, model/effort-paced agent turn through the real Gate engine. */
+  private executePromptForSession(sessionId: string, rawText: string): void {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const state = this.store.getState();
+    const session = state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
 
     // Security invariant (SPEC-cockpit-draft2.md §9): typed text can NEVER answer a card.
-    const typedCanAnswer = canTypedTextAnswerCard();
-    if (typedCanAnswer) return;
+    if (canTypedTextAnswerCard()) return;
+
+    this.clearSessionTimers(sessionId);
+    this.compactedSessions.delete(sessionId);
+    const gen = (this.runGen.get(sessionId) ?? 0) + 1;
+    this.runGen.set(sessionId, gen);
 
     const now = this.nowMs();
     const iso = new Date(now).toISOString();
     this.store.appendMessage(session.id, {
-      id: `msg-user-${now}`,
+      id: `msg-user-${now}-${gen}`,
       role: 'user',
       author: state.orgConfig.userDisplayName,
       text: trimmed,
       timestamp: iso,
     });
 
-    // Simulate a responsive Captain reply (and parse any yoji:ask marker when asking for a new plan)
-    const lower = trimmed.toLowerCase();
-    const wantsPlan = lower.includes('bank') || lower.includes('tenant') || lower.includes('policy') || lower.includes('build');
-    const replyRaw = wantsPlan
-      ? `Drafted a scoped execution plan for ${session.environment} using ${session.model} (${session.thinkingEffort} effort).\n\n<!-- yoji:ask ${JSON.stringify({
-          id: `ask-plan-${now}`,
-          title: `Confirm scoped plan for ${session.name}`,
-          prompt: `Run "${trimmed.slice(0, 96)}" through the PingOne Gate in ${session.environment}?`,
-          options: [
-            { id: 'proceed', label: 'Stage plan for step-up' },
-            { id: 'revise', label: 'Revise constraints' },
-          ],
-        })} -->`
-      : `Queued under ${session.name} (${session.slackHandle}) with ${session.model} · ${session.harnessMode}. All tenant writes stay behind the PingOne Gate; typed prompts cannot approve cards.`;
+    const binding = getSessionSlackBinding(state, session.id);
+    const plan = planAgentTurn(trimmed, session, state.orgConfig, binding);
+    const stepMs = getModelProfile(session.model).stepDelayMs;
 
-    const replyId = `msg-agent-${now + 1}`;
-    const parsed = parseAskMarkers(replyRaw, {
-      messageId: replyId,
+    this.store.updateSessionStatus(session.id, 'running');
+    const firstPhase = plan.phases[0] ?? { phase: 'working' as const, label: 'Working…' };
+    this.setActiveRun(session.id, {
       sessionId: session.id,
-      crewId: session.crewId,
-      crewName: session.crewName,
-      createdAt: iso,
+      phase: firstPhase.phase,
+      label: firstPhase.label,
+      startedAt: now,
+      toolName: plan.requiredTool,
     });
+
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    plan.phases.slice(1).forEach((step, idx) => {
+      const t = setTimeout(() => {
+        if (this.runGen.get(sessionId) !== gen) return;
+        this.setActiveRun(sessionId, {
+          sessionId,
+          phase: step.phase,
+          label: step.label,
+          startedAt: now,
+          toolName: plan.requiredTool,
+        });
+      }, stepMs * (idx + 1));
+      timers.push(t);
+    });
+
+    const finalTimer = setTimeout(() => {
+      if (this.runGen.get(sessionId) !== gen) return;
+      this.runTimers.delete(sessionId);
+      void this.finishAgentTurn(sessionId, trimmed, plan, gen);
+    }, stepMs * Math.max(1, plan.phases.length));
+    timers.push(finalTimer);
+    this.runTimers.set(sessionId, timers);
+  }
+
+  private async finishAgentTurn(
+    sessionId: string,
+    trimmed: string,
+    plan: ReturnType<typeof planAgentTurn>,
+    gen: number,
+  ): Promise<void> {
+    if (this.runGen.get(sessionId) !== gen) return;
+    const state = this.store.getState();
+    const session = state.sessions.find((s) => s.id === sessionId);
+    if (!session) {
+      this.setActiveRun(sessionId, null);
+      return;
+    }
+    const now = this.nowMs();
+    const iso = new Date(now).toISOString();
+    const replyId = `msg-agent-${now}-${gen}`;
+
+    if (plan.kind === 'out-of-scope') {
+      const gateOut = await evaluateToolCall(
+        {
+          sessionId: session.id,
+          crewId: session.crewId,
+          crewName: session.crewName,
+          ownerEmail: state.orgConfig.userEmail,
+          tool: 'apply_tenant_description',
+          kind: 'tenant-write',
+          environment: plan.targetEnv ?? 'prod',
+          allowedEnvironment: session.environment,
+          allowedTools: session.allowedTools,
+          summary: trimmed,
+        },
+        now,
+      );
+      this.store.appendMessage(session.id, {
+        id: replyId,
+        role: 'gate',
+        author: 'PingOne Gate',
+        text: `Refused (${gateOut.decision}): ${gateOut.reason}`,
+        timestamp: iso,
+      });
+      this.store.updateSessionStatus(session.id, 'blocked');
+      const verification = await this.enqueueTrailAppend([
+        {
+          id: `trail-oos-${now}-${gen}`,
+          timestamp: iso,
+          crewId: session.crewId,
+          crewName: session.crewName,
+          owner: state.orgConfig.userEmail,
+          tool: 'apply_tenant_description',
+          summary: `Gate refused out-of-scope request: "${trimmed.slice(0, 72)}"`,
+          decision: gateOut.decision,
+        },
+      ]);
+      this.setActiveRun(session.id, null);
+      this.setTelemetry({
+        trailVerification: verification,
+        lastNotice: `Gate refused out-of-scope target (${plan.targetEnv ?? 'prod'})`,
+      });
+      return;
+    }
+
+    if (plan.kind === 'weaken-mfa' && plan.proposedChanges?.length) {
+      const gateOut = await evaluateToolCall(
+        {
+          sessionId: session.id,
+          crewId: session.crewId,
+          crewName: session.crewName,
+          ownerEmail: state.orgConfig.userEmail,
+          tool: 'apply_tenant_description',
+          kind: 'tenant-write',
+          environment: session.environment,
+          allowedEnvironment: session.environment,
+          allowedTools: session.allowedTools,
+          summary: trimmed,
+          changes: plan.proposedChanges,
+          agentProseNote: `Requested via prompt: "${trimmed.slice(0, 80)}"`,
+        },
+        now,
+      );
+      if (gateOut.card) {
+        this.store.addDecisionCard(gateOut.card);
+      }
+      this.store.appendMessage(session.id, {
+        id: replyId,
+        role: 'assistant',
+        author: session.displayTitle ?? session.name,
+        text: plan.summaryText,
+        timestamp: iso,
+        stepUpCardId: gateOut.card?.id,
+      });
+      this.store.updateSessionStatus(session.id, gateOut.card ? 'waiting-step-up' : 'blocked');
+      const verification = await this.enqueueTrailAppend([
+        {
+          id: `trail-prompt-stepup-${now}-${gen}`,
+          timestamp: iso,
+          crewId: session.crewId,
+          crewName: session.crewName,
+          owner: state.orgConfig.userEmail,
+          tool: 'apply_tenant_description',
+          summary: `Held MFA policy change for ${session.environment} at PingOne Gate`,
+          planSha256: gateOut.card?.planSha256,
+          decision: gateOut.decision,
+          cibaRequestId: gateOut.card?.cibaRequestId,
+        },
+      ]);
+      this.setActiveRun(session.id, null);
+      this.setTelemetry({
+        trailVerification: verification,
+        lastNotice: gateOut.card
+          ? `Step-up held (${gateOut.card.bindingCode}) · weaker sign-on rule flagged`
+          : gateOut.reason,
+      });
+      return;
+    }
+
+    if (plan.kind === 'tenant-plan') {
+      const replyRaw = `${plan.summaryText}\n\n<!-- yoji:ask ${JSON.stringify({
+        id: `ask-plan-${now}-${gen}`,
+        title: `Confirm scoped plan for ${session.displayTitle ?? session.name}`,
+        prompt: `Run "${trimmed.slice(0, 96)}" through PingOne Gate in ${session.environment}?`,
+        options: [
+          { id: 'proceed', label: 'Stage plan for step-up' },
+          { id: 'revise', label: 'Revise constraints' },
+        ],
+      })} -->`;
+      const parsed = parseAskMarkers(replyRaw, {
+        messageId: replyId,
+        sessionId: session.id,
+        crewId: session.crewId,
+        crewName: session.crewName,
+        createdAt: iso,
+      });
+      this.store.appendMessage(session.id, {
+        id: replyId,
+        role: 'assistant',
+        author: session.displayTitle ?? session.name,
+        text: replyRaw,
+        cleanText: parsed.cleanText,
+        timestamp: iso,
+        parsedAskCardIds: parsed.cards.map((c) => c.id),
+      });
+      for (const card of parsed.cards) this.store.addDecisionCard(card);
+      this.store.updateSessionStatus(session.id, 'waiting-human');
+      this.setActiveRun(session.id, null);
+      this.setTelemetry({
+        elapsedSec: Number((this.telemetry.elapsedSec + 0.6).toFixed(1)),
+        throughput: [...this.telemetry.throughput.slice(1), { value: 0.78 }],
+      });
+      return;
+    }
+
+    // Tool-disabled, terminal-check, browser-check, slack-check, or general
     this.store.appendMessage(session.id, {
       id: replyId,
-      role: 'assistant',
-      author: session.name,
-      text: replyRaw,
-      cleanText: parsed.cleanText,
+      role: plan.kind === 'tool-disabled' ? 'gate' : 'assistant',
+      author: plan.kind === 'tool-disabled' ? 'Tool Policy' : (session.displayTitle ?? session.name),
+      text: plan.summaryText,
       timestamp: iso,
-      parsedAskCardIds: parsed.cards.map((c) => c.id),
     });
-    for (const card of parsed.cards) this.store.addDecisionCard(card);
-
-    this.store.updateComposer({ draft: '', liveTranscript: '' });
-    const estTokens = Math.max(420, trimmed.length * 14);
-    this.setTelemetry({
-      elapsedSec: Number((this.telemetry.elapsedSec + 0.6).toFixed(1)),
-      throughput: [...this.telemetry.throughput.slice(1), { value: 0.78 }],
-      contextSlices: this.telemetry.contextSlices.map((s) =>
-        s.id === 'conversation' ? { ...s, tokens: s.tokens + estTokens } : s,
-      ),
-      compacted: false,
-    });
+    this.syncSessionStatusAfterCardResolution(session.id, 'idle');
+    this.setActiveRun(session.id, null);
+    if (plan.kind === 'terminal-check' || plan.kind === 'browser-check' || plan.kind === 'slack-check') {
+      const verification = await this.enqueueTrailAppend([
+        {
+          id: `trail-tool-${plan.kind}-${now}-${gen}`,
+          timestamp: iso,
+          crewId: session.crewId,
+          crewName: session.crewName,
+          owner: state.orgConfig.userEmail,
+          tool: plan.requiredTool?.toLowerCase() ?? 'tool',
+          summary: plan.summaryText.slice(0, 120),
+          decision: 'allowed-read',
+        },
+      ]);
+      this.setTelemetry({
+        trailVerification: verification,
+        elapsedSec: Number((this.telemetry.elapsedSec + 0.4).toFixed(1)),
+      });
+    } else {
+      this.setTelemetry({
+        elapsedSec: Number((this.telemetry.elapsedSec + 0.4).toFixed(1)),
+      });
+    }
   }
 
   compactContext(): number {
-    let freed = 0;
-    const nextSlices = this.telemetry.contextSlices.map((s) => {
-      if (!s.reclaimable) return s;
-      const keep = Math.round(s.tokens * 0.12);
-      freed += s.tokens - keep;
-      return { ...s, tokens: keep };
-    });
+    const state = this.store.getState();
+    const active = getActiveSession(state);
+    const key = active?.id ?? '__default__';
+    if (this.compactedSessions.has(key)) return 0;
+
+    const beforeCtx = computeSessionContext(active, state.orgConfig, state.cards, state.composer.attachments, false);
+    this.compactedSessions.add(key);
+    const afterCtx = computeSessionContext(active, state.orgConfig, state.cards, state.composer.attachments, true);
+    const beforeTotal = beforeCtx.slices.reduce((sum, s) => sum + s.tokens, 0);
+    const afterTotal = afterCtx.slices.reduce((sum, s) => sum + s.tokens, 0);
+    const freed = Math.max(0, beforeTotal - afterTotal);
+
     this.setTelemetry({
-      contextSlices: nextSlices,
-      compacted: true,
       lastNotice: `Compacted ${(freed / 1000).toFixed(1)}K reclaimable context tokens without dropping active cards.`,
     });
     return freed;
   }
 
   rescanContext(): void {
+    const active = getActiveSession(this.store.getState());
+    this.compactedSessions.delete(active?.id ?? '__default__');
     this.setTelemetry({
-      contextSlices: defaultContextSlices(),
-      compacted: false,
-      lastNotice: 'Rescanned session context across CLAUDE.md, MCP schemas, and prompt cache.',
+      lastNotice: 'Rescanned session context across PingOne policy, active tool schemas, and reasoning reserve.',
     });
   }
 
@@ -824,9 +1186,25 @@ export class CockpitController {
   private buildViewModel(): CockpitViewModel {
     const state = this.store.getState();
     const activeSession = getActiveSession(state);
+    const compacted = this.compactedSessions.has(activeSession?.id ?? '__default__');
+    const ctx = computeSessionContext(
+      activeSession,
+      state.orgConfig,
+      state.cards,
+      state.composer.attachments,
+      compacted,
+    );
+    const sessionChecks = buildSessionCheckSpecs(activeSession, state.cards, state.orgConfig);
     return {
       state,
-      telemetry: this.telemetry,
+      telemetry: {
+        ...this.telemetry,
+        contextSlices: ctx.slices,
+        softWindow: ctx.softWindow,
+        contextMax: ctx.contextMax,
+        compacted,
+        sessionChecks,
+      },
       activeSession,
       activeBackground: getActiveBackground(state),
       activeSlackBinding: activeSession ? getSessionSlackBinding(state, activeSession.id) : undefined,

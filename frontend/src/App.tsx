@@ -13,6 +13,7 @@ import {
   useCockpit,
   type CockpitController,
 } from './lib/cockpitController';
+import { liquidFillForTheme, ThemeProvider, useTheme } from './lib/theme';
 import {
   AgentChatView,
   AgentStatusTicker,
@@ -67,6 +68,7 @@ function clamp(v: number, min: number, max: number): number {
 
 function PongCockpitShell() {
   const { controller } = useCockpit();
+  const { theme } = useTheme();
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>('agent');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -92,11 +94,13 @@ function PongCockpitShell() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  const isOverview = surfaceMode === 'overview';
   const isNarrow = viewportW <= NARROW_BP;
   const innerW = Math.max(320, viewportW - TRAY_PAD);
+  const rightActive = !isOverview && rightOpen;
   const maxLeftForViewport = Math.max(
     LEFT_MIN,
-    Math.min(LEFT_MAX, innerW - (rightOpen ? Math.min(rightWidth, RIGHT_MIN) : 0) - CENTER_MIN),
+    Math.min(LEFT_MAX, innerW - (rightActive ? Math.min(rightWidth, RIGHT_MIN) : 0) - CENTER_MIN),
   );
   const maxRightForViewport = Math.max(
     RIGHT_MIN,
@@ -109,7 +113,7 @@ function PongCockpitShell() {
     Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, innerW - (leftOpen ? effLeft : 0) - CENTER_MIN)),
   );
   const showLeft = isNarrow || leftOpen;
-  const showRight = isNarrow || rightOpen;
+  const showRight = !isOverview && (isNarrow || rightOpen);
 
   // Liquid moving-droplet pill measurement for telemetry filter tabs
   const filterWrapRef = useRef<HTMLDivElement>(null);
@@ -135,7 +139,7 @@ function PongCockpitShell() {
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [filter, rightWidth, rightOpen]);
+  }, [filter, rightWidth, rightOpen, isOverview]);
 
   const openAgentChat = useCallback(
     (sessionId: string) => {
@@ -274,7 +278,9 @@ function PongCockpitShell() {
   };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]!;
-  const gridCols = `${leftOpen ? `${effLeft}px` : '0px'} minmax(0, 1fr) ${rightOpen ? `${effRight}px` : '0px'}`;
+  const gridCols = isOverview
+    ? `${leftOpen ? `${effLeft}px` : '0px'} minmax(0, 1fr)`
+    : `${leftOpen ? `${effLeft}px` : '0px'} minmax(0, 1fr) ${rightOpen ? `${effRight}px` : '0px'}`;
 
   return (
     <div
@@ -352,85 +358,87 @@ function PongCockpitShell() {
         </div>
       </main>
 
-      <div className={`hl-pane-slot right${showRight ? '' : ' is-collapsed'}`}>
-        <div
-          className={`hl-splitter right${draggingSide === 'right' ? ' is-active' : ''}`}
-          role="separator"
-          tabIndex={0}
-          aria-orientation="vertical"
-          aria-label="Resize runtime panel"
-          aria-valuemin={RIGHT_MIN}
-          aria-valuemax={maxRightForViewport}
-          aria-valuenow={rightOpen ? effRight : 0}
-          onPointerDown={startResize('right')}
-          onKeyDown={onSplitterKeyDown('right')}
-          onDoubleClick={() => setRightOpen((o) => !o)}
-        >
-          <button
-            type="button"
-            className={`hl-edge-toggle${rightOpen ? '' : ' is-closed'}`}
-            aria-label={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
-            title={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setRightOpen((o) => !o)}
+      {!isOverview && (
+        <div className={`hl-pane-slot right${showRight ? '' : ' is-collapsed'}`}>
+          <div
+            className={`hl-splitter right${draggingSide === 'right' ? ' is-active' : ''}`}
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize runtime panel"
+            aria-valuemin={RIGHT_MIN}
+            aria-valuemax={maxRightForViewport}
+            aria-valuenow={rightOpen ? effRight : 0}
+            onPointerDown={startResize('right')}
+            onKeyDown={onSplitterKeyDown('right')}
+            onDoubleClick={() => setRightOpen((o) => !o)}
           >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {rightOpen ? <polyline points="9 18 15 12 9 6" /> : <polyline points="15 18 9 12 15 6" />}
-            </svg>
-          </button>
-        </div>
+            <button
+              type="button"
+              className={`hl-edge-toggle${rightOpen ? '' : ' is-closed'}`}
+              aria-label={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
+              title={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setRightOpen((o) => !o)}
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {rightOpen ? <polyline points="9 18 15 12 9 6" /> : <polyline points="15 18 9 12 15 6" />}
+              </svg>
+            </button>
+          </div>
 
-        {showRight && (
-          <aside className="hl-inspector" aria-label="Runtime">
-            <div className="hl-inspector-head">
-              <h2 className="hl-inspector-title">Runtime</h2>
-              <Liquid
-                ref={filterWrapRef}
-                className="hl-goo-tabs"
-                blur={4}
-                contrast={20}
-                fill="#ffffff"
-                shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
-                role="group"
-                aria-label="Filter runtime panels"
-              >
-                {filterPill.width > 0 && (
-                  <Liquid.Item
-                    effect="move"
-                    move={{ springiness: 0.58, wobble: 0.45, stretch: 0.35, trail: 0.55 }}
-                  >
-                    <span
-                      className="hl-goo-pill"
-                      style={{
-                        transform: `translate(${filterPill.left}px, ${filterPill.top}px)`,
-                        width: filterPill.width,
-                        height: filterPill.height,
-                      }}
-                      aria-hidden="true"
-                    />
-                  </Liquid.Item>
-                )}
-                {TELEMETRY_FILTERS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    data-filter={f.id}
-                    className={`hl-goo-tab${filter === f.id ? ' active' : ''}`}
-                    aria-pressed={filter === f.id}
-                    onClick={() => setFilter(f.id)}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </Liquid>
-            </div>
-            <div className="hl-inspector-body">
-              {filter !== 'context' && <GateChecksPanel />}
-              {filter !== 'checks' && <SessionContextPanel />}
-            </div>
-          </aside>
-        )}
-      </div>
+          {showRight && (
+            <aside className="hl-inspector" aria-label="Runtime">
+              <div className="hl-inspector-head">
+                <h2 className="hl-inspector-title">Runtime</h2>
+                <Liquid
+                  ref={filterWrapRef}
+                  className="hl-goo-tabs"
+                  blur={4}
+                  contrast={20}
+                  fill={liquidFillForTheme(theme)}
+                  shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+                  role="group"
+                  aria-label="Filter runtime panels"
+                >
+                  {filterPill.width > 0 && (
+                    <Liquid.Item
+                      effect="move"
+                      move={{ springiness: 0.58, wobble: 0.45, stretch: 0.35, trail: 0.55 }}
+                    >
+                      <span
+                        className="hl-goo-pill"
+                        style={{
+                          transform: `translate(${filterPill.left}px, ${filterPill.top}px)`,
+                          width: filterPill.width,
+                          height: filterPill.height,
+                        }}
+                        aria-hidden="true"
+                      />
+                    </Liquid.Item>
+                  )}
+                  {TELEMETRY_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-filter={f.id}
+                      className={`hl-goo-tab${filter === f.id ? ' active' : ''}`}
+                      aria-pressed={filter === f.id}
+                      onClick={() => setFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </Liquid>
+              </div>
+              <div className="hl-inspector-body">
+                {filter !== 'context' && <GateChecksPanel />}
+                {filter !== 'checks' && <SessionContextPanel />}
+              </div>
+            </aside>
+          )}
+        </div>
+      )}
 
       {cmdTOpen && <WorkspaceCommandLauncher onPick={openOrFocusTab} onClose={() => setCmdTOpen(false)} />}
       {settingsTab !== null && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
@@ -465,12 +473,15 @@ export function App() {
 
   useEffect(() => {
     void controller.init();
+    return () => controller.dispose();
   }, [controller]);
 
   return (
-    <CockpitControllerContext.Provider value={controller}>
-      <PongCockpitShell />
-    </CockpitControllerContext.Provider>
+    <ThemeProvider>
+      <CockpitControllerContext.Provider value={controller}>
+        <PongCockpitShell />
+      </CockpitControllerContext.Provider>
+    </ThemeProvider>
   );
 }
 

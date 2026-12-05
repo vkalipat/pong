@@ -1,13 +1,14 @@
 // Central floating frosted-glass Overview command board matching the left and right sidebars:
 // live status pulse header, reticle-accented Liquid tabs, integrated hairline Approvals queue,
 // reticle-framed Agent tiles + Quick Launch strip, and integrated hash-chained Audit Trail.
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
-import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS, CREW_TEMPLATES, THINKING_EFFORTS } from '../../lib/orgConfig';
+import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AgentSession } from '../../types/cockpit';
 import {
   DecisionAskCard,
@@ -50,10 +51,12 @@ export interface OverviewBoardProps {
 
 export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
   const { controller, vm } = useCockpit();
+  const { theme } = useTheme();
   const { sessions, cards: allCards } = vm.state;
   const uid = useId();
   const [section, setSection] = useState<OverviewSectionId>('approvals');
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [directives, setDirectives] = useState<Record<string, string>>({});
 
   const cards = sortDecisionCards(allCards, vm.state.activeSessionId);
   const now = useLiveClock(maxPendingStepUpExpiry(cards));
@@ -165,8 +168,8 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
             className="hl-goo-tabs ov-tabs"
             blur={4}
             contrast={20}
-            fill="#ffffff"
-            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+            fill={liquidFillForTheme(theme)}
+            shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.35)'}
             role="tablist"
             aria-label="Overview sections"
           >
@@ -231,14 +234,25 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
               const bg = target ? getHalftoneByIndex(target.backgroundIndex) : undefined;
               const agentLabel = target && bg ? sessionDisplayTitle(target, bg) : undefined;
               const openTarget = target ? () => onOpenAgentChat(target.id) : undefined;
-              const agentAvatar = target && bg ? (
+              const targetAv = target
+                ? avatarPropsForSession(
+                    target,
+                    vm.telemetry.activeRuns[target.id],
+                    target.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
+                  )
+                : undefined;
+              const agentAvatar = target && bg && targetAv ? (
                 <BotAvatar
-                  type={avatarTypeForSession(target)}
-                  state={avatarStateForSession(target.status)}
+                  type={targetAv.type}
+                  state={targetAv.state}
+                  speed={targetAv.speed}
+                  whirl={targetAv.whirl}
+                  glasses={targetAv.glasses}
+                  headphones={targetAv.headphones}
                   color={bg.horizonHex}
                   shading="plastic"
                   size={18}
-                  theme="dark"
+                  theme="auto"
                 />
               ) : undefined;
               return card.kind === 'step-up' ? (
@@ -251,8 +265,9 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                   agentAvatar={agentAvatar}
                   integrated
                   onOpenAgent={openTarget}
-                  onApprove={() => run(card.id, () => controller.approveStepUp(card.id))}
-                  onDeny={() => run(card.id, () => controller.denyStepUpCard(card.id))}
+                  onApprove={(opts) => run(card.id, () => controller.approveStepUp(card.id, opts))}
+                  onDeny={(note) => run(card.id, () => controller.denyStepUpCard(card.id, note))}
+                  onRevise={(directive) => run(card.id, () => controller.requestCardRevision(card.id, directive))}
                 />
               ) : (
                 <DecisionAskCard
@@ -263,7 +278,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                   agentAvatar={agentAvatar}
                   integrated
                   onOpenAgent={openTarget}
-                  onAnswer={(optionId) => run(card.id, () => controller.answerAsk(card.id, optionId))}
+                  onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
                 />
               );
             })}
@@ -283,8 +298,35 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                 const bg = getHalftoneByIndex(s.backgroundIndex);
                 const title = sessionDisplayTitle(s, bg);
                 const pending = pendingBySession.get(s.id) ?? 0;
-                const meta = statusMeta(s.status, pending);
+                const activeRun = vm.telemetry.activeRuns[s.id];
+                const meta = statusMeta(activeRun ? 'running' : s.status, pending);
+                const av = avatarPropsForSession(
+                  s,
+                  activeRun,
+                  s.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
+                );
                 const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === s.thinkingEffort));
+                const modelIdx = Math.max(0, CLAUDE_MODELS.findIndex((m) => m.id === s.model));
+                const draft = directives[s.id] ?? '';
+
+                const cycleModel = () => {
+                  const next = CLAUDE_MODELS[(modelIdx + 1) % CLAUDE_MODELS.length]!;
+                  controller.updateSessionModel(s.id, next.id);
+                };
+
+                const cycleEffort = () => {
+                  const next = THINKING_EFFORTS[(effortIdx + 1) % THINKING_EFFORTS.length]!;
+                  controller.updateSessionThinking(s.id, next.id);
+                };
+
+                const submitDirective = (e: FormEvent) => {
+                  e.preventDefault();
+                  const clean = draft.trim();
+                  if (!clean) return;
+                  controller.sendDirectiveToSession(s.id, clean);
+                  setDirectives((prev) => ({ ...prev, [s.id]: '' }));
+                };
+
                 return (
                   <article
                     key={s.id}
@@ -310,29 +352,47 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                     <div className="ov-agent-card-body">
                       <div className="ov-agent-row-top">
                         <BotAvatar
-                          type={avatarTypeForSession(s)}
-                          state={avatarStateForSession(s.status)}
+                          type={av.type}
+                          state={av.state}
+                          speed={av.speed}
+                          whirl={av.whirl}
+                          glasses={av.glasses}
+                          headphones={av.headphones}
                           color={bg.horizonHex}
                           shading="plastic"
                           size={28}
-                          theme="dark"
+                          theme="auto"
                           interactive
                         />
                         <div className="ov-agent-titles">
                           <h3 className="card-title">{title}</h3>
                           <span className="ov-status-pill">
                             <span className={`ov-dot ${meta.tone}`} aria-hidden="true" />
-                            <span>{meta.label}</span>
+                            <span>{activeRun ? activeRun.label : meta.label}</span>
                           </span>
                         </div>
                       </div>
 
                       <div className="ov-agent-meta">
-                        <span className="ov-meta-chip">{shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}</span>
-                        <span className="ov-meta-chip">
+                        <button
+                          type="button"
+                          className="ov-meta-chip is-interactive"
+                          title="Switch model"
+                          aria-label={`Model for ${title}: ${shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}. Click to switch.`}
+                          onClick={cycleModel}
+                        >
+                          {shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}
+                        </button>
+                        <button
+                          type="button"
+                          className="ov-meta-chip is-interactive"
+                          title="Switch reasoning effort"
+                          aria-label={`Effort for ${title}: ${labelOf(THINKING_EFFORTS, s.thinkingEffort)}. Click to switch.`}
+                          onClick={cycleEffort}
+                        >
                           <span className="iv-effort-dot" data-level={effortIdx} aria-hidden="true" />
                           <span>{labelOf(THINKING_EFFORTS, s.thinkingEffort)}</span>
-                        </span>
+                        </button>
                         <button
                           className="ov-open-btn"
                           type="button"
@@ -342,6 +402,24 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                           Open
                         </button>
                       </div>
+
+                      <form className="ov-directive-form" onSubmit={submitDirective}>
+                        <input
+                          className="ov-directive-input"
+                          type="text"
+                          value={draft}
+                          onChange={(e) => setDirectives((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                          placeholder={`Send instruction to ${title}…`}
+                          aria-label={`Direct instruction to ${title}`}
+                        />
+                        <button
+                          className="compact-btn"
+                          type="submit"
+                          disabled={draft.trim().length === 0}
+                        >
+                          Send
+                        </button>
+                      </form>
                     </div>
                   </article>
                 );

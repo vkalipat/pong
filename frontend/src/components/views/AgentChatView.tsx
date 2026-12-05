@@ -1,10 +1,11 @@
 // Active agent chat stream: conversation messages, inline PingOne Gate approval cards with
-// clean non-clumping gooey buttons, and the bottom ThinkingOrb harness ticker.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+// interactive scoped controls, and the adaptive bottom ThinkingOrb harness ticker.
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
-import { orbStateForSession } from '../../lib/agentAvatars';
+import { orbPropsForSession } from '../../lib/agentAvatars';
+import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
 import '../../styles/extensions.css';
 
@@ -90,34 +91,23 @@ export function sortDecisionCards(cards: readonly DecisionCard[], activeSessionI
 export function AgentStatusTicker() {
   const { vm } = useCockpit();
   const session = vm.activeSession;
-  const voiceStatus = vm.state.composer.voiceStatus;
-  if (!session) return null;
-  const showOrb =
-    voiceStatus === 'listening' ||
-    voiceStatus === 'transcribing' ||
-    session.status === 'running' ||
-    session.status === 'waiting-human' ||
-    session.status === 'waiting-step-up';
-  if (!showOrb) return null;
-
-  const orbLabel =
-    voiceStatus === 'listening'
-      ? 'Listening…'
-      : voiceStatus === 'transcribing'
-        ? 'Transcribing voice…'
-        : session.status === 'waiting-step-up'
-          ? 'Waiting on PingOne Gate approval…'
-          : session.status === 'waiting-human'
-            ? 'Waiting for your decision…'
-            : 'Running policy checks…';
+  const activeRun = session ? vm.telemetry.activeRuns[session.id] : undefined;
+  const orb = orbPropsForSession(session, activeRun, vm.state.composer.voiceStatus);
+  if (!orb.visible) return null;
 
   return (
     <div className="chat-ticker-bar">
       <div className="chat-thinking-ticker" aria-live="polite">
         <span className="chat-thinking-orb" aria-hidden="true">
-          <ThinkingOrb state={orbStateForSession(session.status, voiceStatus)} size={20} theme="dark" />
+          <ThinkingOrb
+            state={orb.state}
+            speed={orb.speed}
+            dots={orb.dots}
+            size={20}
+            theme="auto"
+          />
         </span>
-        <span className="chat-thinking-label">{orbLabel}</span>
+        <span className="chat-thinking-label">{orb.label}</span>
       </div>
     </div>
   );
@@ -217,15 +207,16 @@ export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
             card={card}
             now={now}
             busy={busy.has(card.id)}
-            onApprove={() => run(card.id, () => controller.approveStepUp(card.id))}
-            onDeny={() => run(card.id, () => controller.denyStepUpCard(card.id))}
+            onApprove={(opts) => run(card.id, () => controller.approveStepUp(card.id, opts))}
+            onDeny={(note) => run(card.id, () => controller.denyStepUpCard(card.id, note))}
+            onRevise={(directive) => run(card.id, () => controller.requestCardRevision(card.id, directive))}
           />
         ) : (
           <DecisionAskCard
             key={card.id}
             card={card}
             busy={busy.has(card.id)}
-            onAnswer={(optionId) => run(card.id, () => controller.answerAsk(card.id, optionId))}
+            onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
           />
         ),
       )}
@@ -265,6 +256,11 @@ export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
   );
 }
 
+export interface StepUpApproveOptions {
+  readonly note?: string;
+  readonly excludedChangeIds?: readonly string[];
+}
+
 export interface StepUpApprovalCardProps {
   readonly card: StepUpCard;
   readonly now: number;
@@ -273,8 +269,9 @@ export interface StepUpApprovalCardProps {
   readonly agentAvatar?: ReactNode;
   readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
-  readonly onApprove: () => void;
-  readonly onDeny: () => void;
+  readonly onApprove: (options?: StepUpApproveOptions) => void;
+  readonly onDeny: (note?: string) => void;
+  readonly onRevise?: (directive: string) => void;
 }
 
 export function StepUpApprovalCard({
@@ -287,7 +284,12 @@ export function StepUpApprovalCard({
   onOpenAgent,
   onApprove,
   onDeny,
+  onRevise,
 }: StepUpApprovalCardProps) {
+  const { theme } = useTheme();
+  const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [note, setNote] = useState('');
+
   const remaining = Date.parse(card.expiresAt) - now;
   const pending = card.status === 'pending';
   const expired = pending && remaining <= 0;
@@ -297,6 +299,30 @@ export function StepUpApprovalCard({
     : approved
       ? ' is-approved'
       : ' is-stepup';
+
+  const canSelectChanges = pending && !expired && card.changes.length > 1;
+  const keptCount = card.changes.filter((c) => !excludedIds.has(c.id)).length;
+  const activeDangerFlags = card.dangerFlags.filter((flag) => {
+    const ch = card.changes.find((c) => c.dangerFlag === flag);
+    return !ch || !excludedIds.has(ch.id);
+  });
+
+  const toggleChange = (id: string) => {
+    setExcludedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const submitRevision = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = note.trim();
+    if (!clean || busy || !onRevise) return;
+    onRevise(clean);
+    setNote('');
+  };
 
   return (
     <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
@@ -317,15 +343,37 @@ export function StepUpApprovalCard({
 
       <div className="card-body">
         <div className="change-list">
-          {card.changes.map((c) => (
-            <div key={c.id}>
-              <strong>{c.resource}</strong>
-              {c.summary}
-            </div>
-          ))}
+          {card.changes.map((c) => {
+            const excluded = excludedIds.has(c.id);
+            if (canSelectChanges) {
+              return (
+                <label
+                  key={c.id}
+                  className={`card-change-toggle${excluded ? ' is-excluded' : ''}${c.dangerFlag ? ' is-flagged' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!excluded}
+                    disabled={busy}
+                    onChange={() => toggleChange(c.id)}
+                  />
+                  <span className="card-change-copy">
+                    <strong>{c.resource}</strong>
+                    <span>{c.summary}</span>
+                  </span>
+                </label>
+              );
+            }
+            return (
+              <div key={c.id} className="card-change-static">
+                <strong>{c.resource}</strong>
+                <span>{c.summary}</span>
+              </div>
+            );
+          })}
         </div>
 
-        {card.dangerFlags.map((flag) => {
+        {activeDangerFlags.map((flag) => {
           const change = card.changes.find((c) => c.dangerFlag === flag);
           const flagLabel = DANGER_LABELS[flag];
           return (
@@ -347,50 +395,85 @@ export function StepUpApprovalCard({
         )}
 
         {pending ? (
-          <div className="approval-bar">
-            <div className="code-group">
-              <div>
-                <div className="field-label">Approval code</div>
-                <div className="approval-code">{card.bindingCode}</div>
-              </div>
-              <div>
-                <div className="field-label">Environment</div>
-                <div className="approval-env mono">{card.environment}</div>
-              </div>
-              <div>
-                <div className="field-label">Expires</div>
-                <div className="approval-timer">{formatRemaining(remaining)}</div>
-              </div>
-            </div>
-            <Liquid
-              className="action-row goo-actions"
-              blur={4}
-              contrast={24}
-              fill="#ffffff"
-              shadow="inset 0 1px 0 rgba(255, 255, 255, 0.36)"
-            >
-              <Liquid.Item morph={{ shape: true }} transition="snappy">
+          <>
+            <form className="card-note-row" onSubmit={submitRevision}>
+              <input
+                className="card-note-input"
+                type="text"
+                value={note}
+                disabled={busy}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Add constraint, rationale, or revision…"
+                aria-label={`Constraint or revision note for ${card.bindingCode}`}
+              />
+              {onRevise && (
                 <button
-                  className="btn-approve"
-                  type="button"
-                  title="Approves locally using a simulated PingOne token"
-                  aria-label="Approve (local simulation)"
-                  disabled={busy || remaining <= 0}
-                  onClick={() => {
-                    if (Date.parse(card.expiresAt) <= Date.now()) return;
-                    onApprove();
-                  }}
+                  className="compact-btn"
+                  type="submit"
+                  disabled={busy || note.trim().length === 0}
                 >
-                  Approve
+                  Request revision
                 </button>
-              </Liquid.Item>
-              <Liquid.Item morph={{ shape: true }} transition="snappy">
-                <button className="btn-deny" type="button" disabled={busy} onClick={onDeny}>
-                  Deny
-                </button>
-              </Liquid.Item>
-            </Liquid>
-          </div>
+              )}
+            </form>
+
+            <div className="approval-bar">
+              <div className="code-group">
+                <div>
+                  <div className="field-label">Approval code</div>
+                  <div className="approval-code">{card.bindingCode}</div>
+                </div>
+                <div>
+                  <div className="field-label">Environment</div>
+                  <div className="approval-env mono">{card.environment}</div>
+                </div>
+                <div>
+                  <div className="field-label">Expires</div>
+                  <div className="approval-timer">{formatRemaining(remaining)}</div>
+                </div>
+              </div>
+              <Liquid
+                className="action-row goo-actions"
+                blur={4}
+                contrast={24}
+                fill={liquidFillForTheme(theme)}
+                shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.36)'}
+              >
+                <Liquid.Item morph={{ shape: true }} transition="snappy">
+                  <button
+                    className="btn-approve"
+                    type="button"
+                    title="Approves locally using a simulated PingOne token"
+                    aria-label={
+                      excludedIds.size > 0
+                        ? `Approve ${keptCount} of ${card.changes.length} (local simulation)`
+                        : 'Approve (local simulation)'
+                    }
+                    disabled={busy || remaining <= 0 || keptCount === 0}
+                    onClick={() => {
+                      if (Date.parse(card.expiresAt) <= Date.now()) return;
+                      onApprove({
+                        note: note.trim() || undefined,
+                        excludedChangeIds: excludedIds.size > 0 ? Array.from(excludedIds) : undefined,
+                      });
+                    }}
+                  >
+                    {excludedIds.size > 0 ? `Approve ${keptCount} of ${card.changes.length}` : 'Approve'}
+                  </button>
+                </Liquid.Item>
+                <Liquid.Item morph={{ shape: true }} transition="snappy">
+                  <button
+                    className="btn-deny"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onDeny(note.trim() || undefined)}
+                  >
+                    Deny
+                  </button>
+                </Liquid.Item>
+              </Liquid>
+            </div>
+          </>
         ) : (
           <div className="resolved-stack">
             <div className={`resolved-banner ${approved ? 'approved' : 'denied'}`}>
@@ -415,7 +498,7 @@ export interface DecisionAskCardProps {
   readonly agentAvatar?: ReactNode;
   readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
-  readonly onAnswer: (optionId: string) => void;
+  readonly onAnswer: (optionId: string, note?: string) => void;
 }
 
 export function DecisionAskCard({
@@ -427,9 +510,23 @@ export function DecisionAskCard({
   onOpenAgent,
   onAnswer,
 }: DecisionAskCardProps) {
+  const { theme } = useTheme();
+  const [customNote, setCustomNote] = useState('');
   const chosen = card.options.find((o) => o.id === card.selectedOptionId);
   const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
   const toneClass = card.status === 'pending' ? ' is-ask' : ' is-approved';
+  const defaultReplyOption =
+    card.options.find((o) => /revise|edit/i.test(o.id) || /revise|edit/i.test(o.label)) ??
+    card.options[firstSafeIdx >= 0 ? firstSafeIdx : 0];
+
+  const submitCustom = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = customNote.trim();
+    if (!clean || busy || !defaultReplyOption) return;
+    onAnswer(defaultReplyOption.id, clean);
+    setCustomNote('');
+  };
+
   return (
     <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
       <div className="card-header">
@@ -448,36 +545,60 @@ export function DecisionAskCard({
       <div className="card-body">
         <div className="decision-question">{card.prompt}</div>
         {card.status === 'pending' ? (
-          <Liquid
-            className="decision-options goo-actions"
-            blur={4}
-            contrast={24}
-            fill="#ffffff"
-            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.32)"
-          >
-            {card.options.map((opt, i) => {
-              const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
-              return (
-                <Liquid.Item key={opt.id} morph={{ shape: true }} transition="snappy">
-                  <button
-                    className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
-                    type="button"
-                    disabled={busy}
-                    title={opt.description}
-                    onClick={() => onAnswer(opt.id)}
-                  >
-                    <span className="status-dot" style={{ background: dotColor }} />
-                    <span>{opt.label}</span>
-                    {opt.description ? <span className="option-desc">{opt.description}</span> : null}
-                  </button>
-                </Liquid.Item>
-              );
-            })}
-          </Liquid>
+          <>
+            <Liquid
+              className="decision-options goo-actions"
+              blur={4}
+              contrast={24}
+              fill={liquidFillForTheme(theme)}
+              shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.32)'}
+            >
+              {card.options.map((opt, i) => {
+                const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
+                return (
+                  <Liquid.Item key={opt.id} morph={{ shape: true }} transition="snappy">
+                    <button
+                      className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
+                      type="button"
+                      disabled={busy}
+                      title={opt.description}
+                      onClick={() => onAnswer(opt.id, customNote.trim() || undefined)}
+                    >
+                      <span className="status-dot" style={{ background: dotColor }} />
+                      <span>{opt.label}</span>
+                      {opt.description ? <span className="option-desc">{opt.description}</span> : null}
+                    </button>
+                  </Liquid.Item>
+                );
+              })}
+            </Liquid>
+
+            <form className="card-note-row" onSubmit={submitCustom}>
+              <input
+                className="card-note-input"
+                type="text"
+                value={customNote}
+                disabled={busy}
+                onChange={(e) => setCustomNote(e.target.value)}
+                placeholder="Or type specific guidance or an edited reply…"
+                aria-label={`Custom reply for ${card.title}`}
+              />
+              <button
+                className="compact-btn"
+                type="submit"
+                disabled={busy || customNote.trim().length === 0}
+              >
+                Send reply
+              </button>
+            </form>
+          </>
         ) : (
-          <div className="resolved-banner approved">
-            <CheckIcon color="#4ade80" />
-            <span>{chosen?.label ?? card.selectedOptionId}</span>
+          <div className="resolved-stack">
+            <div className="resolved-banner approved">
+              <CheckIcon color="#4ade80" />
+              <span>{chosen?.label ?? card.selectedOptionId}</span>
+            </div>
+            {card.responseNote && <div className="card-meta">Note: “{card.responseNote}”</div>}
           </div>
         )}
       </div>

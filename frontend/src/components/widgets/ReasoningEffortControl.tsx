@@ -1,6 +1,6 @@
 // Pong reasoning-effort slider with pixel-matrix track fill, glowing brain thumb,
 // and Recommended notch. Supports compact mode when mounted inside the chatbar Effort popover.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { THINKING_EFFORTS } from '../../lib/orgConfig';
 import type { ThinkingEffort } from '../../types/cockpit';
@@ -133,12 +133,16 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = trackRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setTrackW(el.getBoundingClientRect().width));
+    const measure = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setTrackW(w);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setTrackW(el.getBoundingClientRect().width);
     return () => ro.disconnect();
   }, []);
 
@@ -241,7 +245,7 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     rafRef.current = requestAnimationFrame(tick);
   }, [render]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     cancelAnimationFrame(rafRef.current);
     rafRef.current = 0;
     if (reduced) sparksRef.current = [];
@@ -337,7 +341,7 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     >
       <header className="gb-head">
         <h3 className="gb-title">
-          Effort{' '}
+          <span className="gb-title-key">Effort</span>
           <span key={morphed ? level : 'init'} className={morphed ? 'gb-level is-morphing' : 'gb-level'} aria-hidden="true">
             {label}
           </span>

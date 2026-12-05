@@ -16,6 +16,7 @@ import { PixelGridPopover } from './PixelGridPopover';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
 import { useCockpit } from '../../lib/cockpitController';
 import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
+import { useTheme } from '../../lib/theme';
 import {
   checkLocalModelInstalled,
   createLocalSttClient,
@@ -95,6 +96,7 @@ export interface CommandComposerProps {
 
 export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
   const { controller, vm } = useCockpit();
+  const { theme } = useTheme();
   const { composer, orgConfig } = vm.state;
   const session = vm.activeSession;
   const status = composer.voiceStatus;
@@ -538,7 +540,7 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
       type="default"
       look="dither"
       colorVariant={transcribing ? 'ice' : 'colorful'}
-      theme="dark"
+      theme={theme}
       stream={listening ? mic.stream : null}
       level={listening && mic.stream ? undefined : () => simLevelRef.current}
       motion={transcribing ? beamMotion : null}
@@ -588,7 +590,7 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
         <div className="iv-input-area">
           {transcribing && (
             <span className="iv-input-orb" aria-hidden="true">
-              <ThinkingOrb state="composing" size={20} theme="dark" />
+              <ThinkingOrb state="composing" size={20} theme="auto" />
             </span>
           )}
           <input

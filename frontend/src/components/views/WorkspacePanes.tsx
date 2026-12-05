@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { sessionDisplayTitle } from '../../lib/agentAvatars';
+import { buildDynamicPolicyDiff, getEffortProfile, getModelProfile } from '../../lib/runtimeEngine';
 import type { StepUpCard } from '../../types/cockpit';
 
 export type WorkspaceTabKind = 'agent' | 'terminal' | 'diff' | 'browser';
@@ -173,10 +174,11 @@ interface TermLine {
 }
 
 export function GateTerminalPane() {
-  const { vm } = useCockpit();
+  const { controller, vm } = useCockpit();
   const session = vm.activeSession;
   const title = session ? sessionDisplayTitle(session, vm.activeBackground) : 'pong';
   const env = session?.environment ?? 'bank-demo';
+  const terminalEnabled = session ? session.allowedTools.includes('terminal') : true;
 
   const [lines, setLines] = useState<TermLine[]>(() => [
     { id: 't-1', kind: 'out', text: `connected  ${title.toLowerCase().replace(/\s+/g, '-')} (${env})` },
@@ -190,6 +192,26 @@ export function GateTerminalPane() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'end' });
   }, [lines]);
+
+  if (session && !terminalEnabled) {
+    return (
+      <section className="pane-surface pane-terminal" aria-label="Gate terminal">
+        <div className="pane-disabled-note">
+          <div className="pane-disabled-title">Terminal disabled for {title}</div>
+          <p className="pane-disabled-copy">
+            Enable the Terminal tool to run workspace inspection commands in {env}.
+          </p>
+          <button
+            className="btn-primary"
+            type="button"
+            onClick={() => controller.toggleSessionTool(session.id, 'terminal')}
+          >
+            Enable Terminal
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   const runCommand = (raw: string) => {
     const cmd = raw.trim();
@@ -206,12 +228,42 @@ export function GateTerminalPane() {
 
     const out: TermLine[] = [{ id, kind: 'cmd', text: `${env} $ ${cmd}` }];
     if (lower === 'help') {
-      out.push({ id: `${id}-1`, kind: 'out', text: 'status   plan   tools   trail   ls   clear' });
+      out.push({ id: `${id}-1`, kind: 'out', text: 'status   plan   tools   model   effort   context   trail   ls   clear' });
     } else if (lower === 'status') {
       out.push({
         id: `${id}-1`,
         kind: 'ok',
-        text: `session=${title}  model=${session?.model ?? 'claude-opus-5-5'}  pending=${vm.pendingCount}`,
+        text: `session=${title}  model=${session?.model ?? 'claude-opus-5-5'}  effort=${session?.thinkingEffort ?? 'medium'}  state=${session?.status ?? 'idle'}  pending=${vm.pendingCount}`,
+      });
+    } else if (lower === 'model') {
+      const mp = getModelProfile(session?.model ?? vm.state.orgConfig.defaultModel);
+      out.push({
+        id: `${id}-1`,
+        kind: 'ok',
+        text: `model=${mp.id}  soft_window=${Math.round(mp.softWindowTokens / 1000)}K  peak=${mp.checkThroughputPeak}/s  step_delay=${mp.stepDelayMs}ms`,
+      });
+    } else if (lower === 'effort') {
+      const mp = getModelProfile(session?.model ?? vm.state.orgConfig.defaultModel);
+      const ep = getEffortProfile(session?.thinkingEffort ?? 'medium');
+      const reserve = Math.round((ep.baseThinkingTokens * mp.thinkingBudgetMultiplier) / 100) / 10;
+      out.push({
+        id: `${id}-1`,
+        kind: 'ok',
+        text: `effort=${ep.id}  reserve=${reserve}K  depth_scale=${ep.checkDepthScale}x  deep_verify=${ep.deepVerification}`,
+      });
+    } else if (lower === 'context') {
+      const total = vm.telemetry.contextSlices.reduce((sum, s) => sum + s.tokens, 0);
+      out.push({
+        id: `${id}-0`,
+        kind: 'ok',
+        text: `context=${(total / 1000).toFixed(1)}K / ${Math.round(vm.telemetry.softWindow / 1000)}K (${vm.telemetry.compacted ? 'compacted' : 'active'})`,
+      });
+      vm.telemetry.contextSlices.forEach((s, i) => {
+        out.push({
+          id: `${id}-s${i}`,
+          kind: 'out',
+          text: `  ${s.label.padEnd(18)} ${(s.tokens / 1000).toFixed(1)}K  ${s.detail}`,
+        });
       });
     } else if (lower === 'plan') {
       const pendingStepUps = vm.state.cards.filter(
@@ -240,7 +292,8 @@ export function GateTerminalPane() {
         text: v.valid ? `sha256 chain verified (${v.checkedCount} entries)` : `chain mismatch at #${v.brokenAtSeq ?? '?'}`,
       });
     } else if (lower === 'ls') {
-      out.push({ id: `${id}-1`, kind: 'out', text: 'policies/signon.tf   oidc/bank-web.tf   populations/bank-customers.tf' });
+      const files = buildDynamicPolicyDiff(session, vm.state.cards).map((f) => f.path).join('   ');
+      out.push({ id: `${id}-1`, kind: 'out', text: files });
     } else {
       out.push({ id: `${id}-1`, kind: 'warn', text: `unknown command: ${cmd} (try help)` });
     }
@@ -300,61 +353,24 @@ export function GateTerminalPane() {
 }
 
 // ---------------------------------------------------------------------------
-// Policy Diff pane
+// Policy Diff pane (dynamically built from active session & step-up cards)
 // ---------------------------------------------------------------------------
 
-interface DiffFile {
-  readonly path: string;
-  readonly adds: number;
-  readonly dels: number;
-  readonly hunks: readonly { readonly num: string; readonly kind: 'ctx' | 'add' | 'del'; readonly text: string }[];
-}
-
-const DIFF_FILES: readonly DiffFile[] = [
-  {
-    path: 'policies/signon.tf',
-    adds: 4,
-    dels: 3,
-    hunks: [
-      { num: '12', kind: 'ctx', text: 'resource "pingone_sign_on_policy_action" "bank_mfa" {' },
-      { num: '13', kind: 'ctx', text: '  environment_id    = var.bank_demo_env_id' },
-      { num: '14', kind: 'del', text: '  require_mfa       = true' },
-      { num: '15', kind: 'del', text: '  anonymous_network = "STEP_UP_MFA"' },
-      { num: '16', kind: 'del', text: '  idle_days_mfa     = 30' },
-      { num: '14', kind: 'add', text: '  require_mfa       = false' },
-      { num: '15', kind: 'add', text: '  anonymous_network = "ALLOW"' },
-      { num: '16', kind: 'add', text: '  idle_days_mfa     = 0' },
-      { num: '17', kind: 'add', text: '  # flagged by PingOne Gate: weaker-sign-on-rule' },
-      { num: '18', kind: 'ctx', text: '}' },
-    ],
-  },
-  {
-    path: 'oidc/bank-web.tf',
-    adds: 6,
-    dels: 0,
-    hunks: [
-      { num: '1', kind: 'add', text: 'resource "pingone_application" "bank_web" {' },
-      { num: '2', kind: 'add', text: '  name            = "bank-web"' },
-      { num: '3', kind: 'add', text: '  protocol        = "OPENID_CONNECT"' },
-      { num: '4', kind: 'add', text: '  grant_types     = ["AUTHORIZATION_CODE"]' },
-      { num: '5', kind: 'add', text: '  pkce_enforcement = "S256_REQUIRED"' },
-      { num: '6', kind: 'add', text: '}' },
-    ],
-  },
-];
-
 export function PolicyDiffPane() {
+  const { vm } = useCockpit();
+  const files = buildDynamicPolicyDiff(vm.activeSession, vm.state.cards);
   const [fileIdx, setFileIdx] = useState(0);
-  const active = DIFF_FILES[fileIdx] ?? DIFF_FILES[0]!;
+  const clampedIdx = Math.min(fileIdx, Math.max(0, files.length - 1));
+  const active = files[clampedIdx] ?? files[0]!;
 
   return (
     <section className="pane-surface pane-diff" aria-label="PingOne policy diff">
       <div className="diff-files">
-        {DIFF_FILES.map((f, i) => (
+        {files.map((f, i) => (
           <button
             key={f.path}
             type="button"
-            className={i === fileIdx ? 'diff-file-btn active' : 'diff-file-btn'}
+            className={i === clampedIdx ? 'diff-file-btn active' : 'diff-file-btn'}
             onClick={() => setFileIdx(i)}
           >
             <span className="mono">{f.path}</span>
@@ -383,9 +399,12 @@ export function PolicyDiffPane() {
 // ---------------------------------------------------------------------------
 
 export function SignOnPreviewPane() {
-  const { vm } = useCockpit();
-  const sessionId = vm.activeSession?.id ?? 'default';
-  const env = vm.activeSession?.environment ?? 'bank-demo';
+  const { controller, vm } = useCockpit();
+  const session = vm.activeSession;
+  const title = session ? sessionDisplayTitle(session, vm.activeBackground) : 'pong';
+  const browserEnabled = session ? session.allowedTools.includes('browser') : true;
+  const sessionId = session?.id ?? 'default';
+  const env = session?.environment ?? 'bank-demo';
   const expectedOrigin = `https://${env}.pingone.app`;
   const defaultUrl = `${expectedOrigin}/signon`;
 
@@ -396,6 +415,39 @@ export function SignOnPreviewPane() {
   useEffect(() => {
     setUrlInput(urlsBySession[sessionId] ?? defaultUrl);
   }, [sessionId, defaultUrl, urlsBySession]);
+
+  if (session && !browserEnabled) {
+    return (
+      <section className="pane-surface pane-browser" aria-label="PingOne sign-on preview">
+        <div className="pane-disabled-note">
+          <div className="pane-disabled-title">Browser preview disabled for {title}</div>
+          <p className="pane-disabled-copy">
+            Enable the Browser tool to preview PingOne sign-on flows for {env}.
+          </p>
+          <button
+            className="btn-primary"
+            type="button"
+            onClick={() => controller.toggleSessionTool(session.id, 'browser')}
+          >
+            Enable Browser
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const latestStepUp = session
+    ? vm.state.cards.find((c): c is StepUpCard => c.kind === 'step-up' && c.sessionId === session.id)
+    : undefined;
+  const mfaBadge = !latestStepUp
+    ? { text: 'MFA enforced', tone: 'ok' }
+    : latestStepUp.status === 'pending' && latestStepUp.dangerFlags.includes('weaker-sign-on-rule')
+      ? { text: 'MFA rule held at Gate', tone: 'warn' }
+      : latestStepUp.status === 'denied' || latestStepUp.status === 'expired'
+        ? { text: 'MFA protected · write blocked', tone: 'ok' }
+        : latestStepUp.dangerFlags.includes('weaker-sign-on-rule')
+          ? { text: `MFA relaxed (${latestStepUp.bindingCode})`, tone: 'warn' }
+          : { text: 'MFA enforced · scoped apply', tone: 'ok' };
 
   let parsedUrl: URL | null = null;
   try {
@@ -450,7 +502,9 @@ export function SignOnPreviewPane() {
               <span className="field-label">Sign-on policy</span>
               <div className="browser-policy-row">
                 <span>OIDC · PKCE S256</span>
-                <span className="browser-policy-warn">MFA rule held at Gate</span>
+                <span className={mfaBadge.tone === 'ok' ? 'browser-policy-ok' : 'browser-policy-warn'}>
+                  {mfaBadge.text}
+                </span>
               </div>
             </div>
           </div>
