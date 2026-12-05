@@ -383,10 +383,11 @@ export function UsageContextChart() {
     <section className="sc-card" aria-label="Context and token usage">
       <header className="sc-head">
         <div className="sc-total">
+          <h3 className="sc-heading">Context</h3>
           <span className="sc-big" aria-live="polite">
             {formatTokens(shownTotal)}
           </span>
-          <span className="sc-of">of {formatTokens(window_).replace('.0', '')} active window</span>
+          <span className="sc-of">/ {formatTokens(window_).replace('.0', '')}</span>
         </div>
         <button className={scanning ? 'sc-rescan is-scanning' : 'sc-rescan'} type="button" onClick={onRescan} aria-label="Rescan context">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -403,7 +404,7 @@ export function UsageContextChart() {
         {scanning ? (
           <>
             <span className="sc-status-strong">Scanning</span>
-            <span className="sc-mono">~/ping-hackathon/CLAUDE.md &amp; MCP schemas…</span>
+            <span className="sc-mono">CLAUDE.md &amp; MCP schemas</span>
           </>
         ) : focusSlice ? (
           <>
@@ -412,20 +413,14 @@ export function UsageContextChart() {
             <span className="sc-status-size" style={{ color: focusSlice.color }}>
               {formatTokens(focusSlice.tokens)}
             </span>
-            <span className="sc-status-detail">{focusSlice.detail}.</span>
           </>
         ) : compacted && freed !== null ? (
           <>
             <span className="sc-check">✓</span>
-            <span className="sc-status-strong">Freed {formatTokens(freed)}.</span>
-            <span>
-              {formatTokens(free)} free · {formatTokens(contextMax)} model cap
-            </span>
+            <span>Freed {formatTokens(freed)} · {formatTokens(free)} free</span>
           </>
         ) : (
-          <span>
-            {formatTokens(free)} tokens free in active window · {formatTokens(contextMax)} model cap
-          </span>
+          <span>{formatTokens(free)} free · {formatTokens(contextMax)} cap</span>
         )}
       </div>
 
@@ -463,19 +458,19 @@ export function UsageContextChart() {
           {compacted ? (
             <>
               <span className="sc-check">✓</span>
-              {freed !== null ? `Freed ${formatTokens(freed)} tokens. Nothing else to clear.` : 'Cache compacted. Nothing else to clear.'}
+              {freed !== null ? `Freed ${formatTokens(freed)}` : 'Compacted'}
             </>
           ) : (
             <>
               <svg className="sc-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5L12 21l9-4.5" />
               </svg>
-              Prompt cache &amp; tool outputs hold {formatTokens(reclaimable)} tokens.
+              {formatTokens(reclaimable)} reclaimable
             </>
           )}
         </span>
         <button className="sc-compact" type="button" onClick={onCompact} disabled={compacted || reclaimable === 0}>
-          {compacted ? 'Compacted' : 'Compact cache'}
+          {compacted ? 'Compacted' : 'Compact'}
         </button>
       </footer>
     </section>

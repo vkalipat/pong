@@ -335,19 +335,18 @@ export function EffortSlider() {
   return (
     <section className="gb-card" aria-label="Thinking effort" data-level={level}>
       <header className="gb-head">
-        <span className="gb-title">
+        <h3 className="gb-title">
           Effort{' '}
           <span key={morphed ? level : 'init'} className={morphed ? 'gb-level is-morphing' : 'gb-level'} aria-hidden="true">
             {label}
           </span>
-        </span>
+        </h3>
         <span className="gb-help">
           <button className="gb-help-btn" type="button" aria-label="What does effort do?" aria-describedby="gb-help-tip">
             ?
           </button>
           <span className="gb-tip" id="gb-help-tip" role="tooltip">
-            Sets the extended-thinking budget for this agent. Higher effort reasons longer before each step: slower and more tokens, better on hard
-            multi-step plans.
+            Extended-thinking budget for this agent.
           </span>
         </span>
       </header>

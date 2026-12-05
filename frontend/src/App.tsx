@@ -61,14 +61,15 @@ function CockpitShell() {
 
   return (
     <div className="hl-tray">
+      <HalftoneBackdrop />
+
       <SessionSidebar
         onOpenNewAgent={() => setOpenModal('new-agent')}
         onOpenOrgModal={() => setOpenModal('org')}
         onOpenSlackModal={() => setOpenModal('slack')}
       />
 
-      <main className="hl-chat" aria-label="Active agent chat">
-        <HalftoneBackdrop />
+      <main className="hl-chat" aria-label="Active agent workspace">
         <TopBar onOpenSlackModal={() => setOpenModal('slack')} />
         <div className="hl-chat-scroll">
           {vm.state.activeView === 'needs-you' && <NeedsYouView />}
@@ -82,13 +83,12 @@ function CockpitShell() {
 
       <aside className="hl-inspector" aria-label="Activity and telemetry">
         <div className="hl-inspector-head">
-          <span className="hl-inspector-title">
+          <h2 className="hl-inspector-title">
             Activity
-            <span className="hl-gate-pill" title="Local PingOne Gate simulation; no live PingOne CIBA backend connected">
-              <span className="hl-gate-dot" aria-hidden="true" />
-              Gate Sim Active
+            <span className="hl-sim-note" title="Local PingOne Gate simulation; no live CIBA backend connected">
+              Local sim
             </span>
-          </span>
+          </h2>
           <div className="hl-tabs" role="group" aria-label="Filter activity panels">
             {INSPECTOR_FILTERS.map((f) => (
               <button

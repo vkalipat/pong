@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
-import { sceneLabel } from './HalftoneBackdrop';
 import { StatusIcon } from './StatusIcon';
 import { SlackIcon } from './TopBar';
 import '../../styles/extensions.css';
@@ -19,7 +18,14 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
 
   const q = query.trim().toLowerCase();
   const visible = q
-    ? sessions.filter((s) => s.name.toLowerCase().includes(q) || s.slackHandle.toLowerCase().includes(q))
+    ? sessions.filter((s) => {
+        const bg = getHalftoneByIndex(s.backgroundIndex);
+        return (
+          bg.title.toLowerCase().includes(q) ||
+          s.name.toLowerCase().includes(q) ||
+          s.slackHandle.toLowerCase().includes(q)
+        );
+      })
     : sessions;
   const pendingBySession = new Map<string, number>();
   for (const c of cards) {
@@ -28,44 +34,43 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
 
   return (
     <aside className="hl-sidebar" aria-label="Agents">
-      <button className="hl-brand" type="button" onClick={onOpenOrgModal} title="Organization and PingOne Gate setup">
-        <span className="hl-brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path d="M8.5 18V6h5a3.5 3.5 0 0 1 0 7h-5" stroke="#fafafa" strokeWidth="2.4" strokeLinecap="square" />
-          </svg>
-        </span>
-        <span className="hl-brand-text">
+      <div className="hl-sidebar-top">
+        <button className="hl-brand" type="button" onClick={onOpenOrgModal} title="Anthropic Organization setup">
+          <span className="hl-brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+              <path d="M8.5 18V6h5a3.5 3.5 0 0 1 0 7h-5" stroke="#fafafa" strokeWidth="2.4" strokeLinecap="square" />
+            </svg>
+          </span>
           <span className="hl-brand-name">pong</span>
-          <span className="hl-brand-sub">Ping Identity</span>
-        </span>
-      </button>
+        </button>
 
-      <label className="hl-search">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-3.5-3.5" />
-        </svg>
-        <input
-          type="search"
-          placeholder="Search agents..."
-          aria-label="Search agents"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
-        />
-      </label>
+        <label className="hl-search">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            type="search"
+            placeholder="Search agents"
+            aria-label="Search agents"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+          />
+        </label>
 
-      <button className="hl-new-agent" type="button" onClick={onOpenNewAgent} aria-keyshortcuts="c">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
-        <span>New agent</span>
-        <span className="hl-kbd" aria-hidden="true">C</span>
-      </button>
+        <button className="hl-new-agent" type="button" onClick={onOpenNewAgent} aria-keyshortcuts="c">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>New agent</span>
+          <span className="hl-kbd" aria-hidden="true">C</span>
+        </button>
+      </div>
 
       <div className="hl-list-label">
-        <span>Agents</span>
-        <span>{q ? `${visible.length}/${sessions.length}` : sessions.length}</span>
+        <h2 className="hl-list-heading">Agents</h2>
+        <span className="hl-list-count">{q ? `${visible.length}/${sessions.length}` : sessions.length}</span>
       </div>
 
       <nav className="hl-agent-list" aria-label="Agent sessions">
@@ -79,22 +84,22 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
               className={`hl-agent-row${selected ? ' selected' : ''}`}
               type="button"
               aria-current={selected ? 'true' : undefined}
+              title={`${bg.title} · ${s.name}`}
               onClick={() => controller.selectSession(s.id)}
             >
               <StatusIcon status={s.status} />
               <span className="hl-agent-text">
-                <span className="hl-agent-name">{s.name}</span>
+                <span className="hl-agent-name">{bg.title}</span>
                 <span className="hl-agent-handle">
                   <span
                     className="hl-scene-dot"
-                    title={`Scene ${sceneLabel(bg)}`}
                     style={{ background: `linear-gradient(180deg, ${bg.skyHex}, ${bg.horizonHex})` }}
                   />
                   <span>{s.slackHandle}</span>
                 </span>
               </span>
               {pending > 0 ? (
-                <span className="hl-needs-badge" title={`${pending} card${pending === 1 ? '' : 's'} need you`}>
+                <span className="hl-needs-badge" title={`${pending} pending`}>
                   {pending}
                 </span>
               ) : (
@@ -107,13 +112,12 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
       </nav>
 
       <div className="hl-user-row">
-        <span className="hl-avatar" aria-hidden="true">DO</span>
-        <span className="hl-user-name">Demo Owner</span>
+        <span className="hl-user-name">{orgConfig.userDisplayName || 'Demo Owner'}</span>
         <button
           className="hl-foot-btn"
           type="button"
           onClick={onOpenOrgModal}
-          title={`Anthropic Org · ${orgConfig.orgName || 'Not connected'} · PingOne Gate active`}
+          title={`Anthropic Org · ${orgConfig.orgName || 'Not connected'}`}
         >
           <span className="hl-gate-dot" aria-hidden="true" />
           Org

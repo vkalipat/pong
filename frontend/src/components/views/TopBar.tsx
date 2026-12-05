@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import type { AnthropicRouteKind, CockpitView } from '../../types/cockpit';
 import { HalftoneSceneChip } from './HalftoneBackdrop';
-import { STATUS_TEXT, StatusIcon, statusGlyph } from './StatusIcon';
+import { StatusIcon } from './StatusIcon';
 import '../../styles/extensions.css';
 
 export const ROUTE_LABELS: Readonly<Record<AnthropicRouteKind, string>> = {
@@ -17,7 +17,6 @@ const TABS: readonly { readonly id: CockpitView; readonly label: string }[] = [
   { id: 'trail', label: 'Trail' },
 ];
 
-/** Juice's slack icon, verbatim. */
 export function SlackIcon({ size = 14 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -37,7 +36,7 @@ export interface TopBarProps {
   readonly onOpenSlackModal: () => void;
 }
 
-/** Frosted header inside the top of the chat window, modeled on Hoplite's `Running · thread title` strip. */
+/** Minimal integrated workspace header over the halftone canvas. */
 export function TopBar({ onOpenSlackModal }: TopBarProps) {
   const { controller, vm } = useCockpit();
   const session = vm.activeSession;
@@ -54,20 +53,14 @@ export function TopBar({ onOpenSlackModal }: TopBarProps) {
     }
   };
 
-  const status = session?.status ?? 'idle';
-  const glyph = statusGlyph(status);
-
   return (
     <header className="hl-chat-head">
       <div className="hl-head-row">
         <div className="hl-head-left">
-          <span className={`hl-run-pill ${glyph}`}>
-            <StatusIcon status={status} />
-            {STATUS_TEXT[glyph]}
-          </span>
-          <span className="hl-head-name" title={session?.name}>{session?.name ?? 'No agent selected'}</span>
+          {session && <StatusIcon status={session.status} />}
+          <h1 className="hl-head-name">{session ? vm.activeBackground.title : 'No agent'}</h1>
           {session && (
-            <button className="hl-handle-pill" type="button" title="Slack @ agent bindings" onClick={onOpenSlackModal}>
+            <button className="hl-handle-pill" type="button" title="Slack @ bindings" onClick={onOpenSlackModal}>
               {session.slackHandle}
             </button>
           )}
@@ -76,7 +69,7 @@ export function TopBar({ onOpenSlackModal }: TopBarProps) {
       </div>
 
       <div className="hl-head-row">
-        <nav className="hl-tabs" aria-label="Chat views">
+        <nav className="hl-tabs" aria-label="Workspace views">
           {TABS.map((tab) => (
             <button
               key={tab.id}

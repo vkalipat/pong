@@ -198,7 +198,7 @@ export function OrgSetupModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
     >
       <section className="modal-section">
-        <div className="section-title">Model route</div>
+        <h3 className="section-title">Model route</h3>
         <div className="segmented" role="tablist">
           {ROUTES.map((r) => (
             <button
@@ -225,7 +225,7 @@ export function OrgSetupModal({ onClose }: { onClose: () => void }) {
       </section>
 
       <section className="modal-section">
-        <div className="section-title">PingOne</div>
+        <h3 className="section-title">PingOne</h3>
         <label className="toggle-row">
           <input
             type="checkbox"
@@ -233,13 +233,12 @@ export function OrgSetupModal({ onClose }: { onClose: () => void }) {
             checked={org.pingOneSsoEnabled}
             onChange={(e) => patch({ pingOneSsoEnabled: e.target.checked })}
           />
-          <span>PingOne SSO for cockpit sign-in</span>
+          <span>PingOne SSO</span>
         </label>
         <div className="field-grid">
           {field('pingOneHomeEnv', 'Home environment')}
           {field('pingOneSandboxEnv', 'Sandbox environment')}
         </div>
-        <div className="section-title">Gate security posture</div>
         <div className="badge-row">
           {posture.map((p) => (
             <span key={p.label} className={`check-badge ${p.ok ? 'ok' : 'err'}`}>
@@ -251,16 +250,12 @@ export function OrgSetupModal({ onClose }: { onClose: () => void }) {
       </section>
 
       <section className="modal-section">
-        <div className="section-title">Import existing Claude Code setup</div>
-        <div className="card-meta">
-          Paste a <code>.mcp.json</code> or the <code>mcpServers</code> block of <code>~/.claude.json</code>. Only names,
-          transports and commands or URLs are kept.
-        </div>
+        <h3 className="section-title">Import MCP setup</h3>
         <textarea
           className="field-input field-textarea mono"
-          rows={6}
+          rows={5}
           spellCheck={false}
-          placeholder={'{\n  "mcpServers": {\n    "pingone": { "command": "pingone-mcp-server", "args": ["run"] }\n  }\n}'}
+          placeholder={'Paste .mcp.json or mcpServers JSON'}
           value={rawJson}
           onChange={(e) => setRawJson(e.target.value)}
         />

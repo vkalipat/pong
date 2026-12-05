@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
+import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { generateSlackAppManifest } from '../../lib/slackIntegration';
 import type { SlackAgentBinding } from '../../types/cockpit';
 import { CopyButton, ModalFrame } from './OrgSetupModal';
@@ -38,7 +39,10 @@ function ChannelsInput({ binding, onCommit }: { binding: SlackAgentBinding; onCo
 export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
   const { controller, vm } = useCockpit();
   const { slackBindings, slackMentions, slackWorkspace, sessions, orgConfig } = vm.state;
-  const nameOf = (agentId: string) => sessions.find((s) => s.id === agentId)?.name ?? agentId;
+  const nameOf = (agentId: string) => {
+    const s = sessions.find((x) => x.id === agentId);
+    return s ? getHalftoneByIndex(s.backgroundIndex).title : agentId;
+  };
 
   const [pickedHandle, setHandle] = useState(vm.activeSlackBinding?.handle ?? slackBindings[0]?.handle ?? '');
   // Falls back if the picked handle is gone or bindings arrived after the modal opened.
@@ -78,7 +82,7 @@ export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
     >
       <section className="modal-section">
-        <div className="section-title">Agent handles</div>
+        <h3 className="section-title">Agent handles</h3>
         <div className="row-list">
           {slackBindings.map((b) => (
             <div key={b.agentId} className="slack-row">
@@ -110,7 +114,7 @@ export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
       </section>
 
       <section className="modal-section">
-        <div className="section-title">Live @mention simulator</div>
+        <h3 className="section-title">Mention simulator</h3>
         <div className="field-grid">
           <label className="field">
             <span className="field-label">Agent handle</span>
@@ -150,7 +154,6 @@ export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
           >
             Send @mention
           </button>
-          <span className="card-meta">Routed runs still stop at the PingOne Gate.</span>
         </div>
         {recent.length > 0 && (
           <div className="row-list">
@@ -168,7 +171,7 @@ export function SlackAgentsModal({ onClose }: { onClose: () => void }) {
       </section>
 
       <section className="modal-section">
-        <div className="section-title">Slack app manifest (YAML)</div>
+        <h3 className="section-title">Slack app manifest</h3>
         <pre className="manifest-pre">{manifest.yaml}</pre>
         <div className="badge-row">
           <CopyButton text={manifest.yaml} label="Copy YAML" />

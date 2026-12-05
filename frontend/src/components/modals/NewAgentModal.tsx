@@ -4,7 +4,6 @@ import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halfton
 import { CLAUDE_MODELS, CREW_TEMPLATES } from '../../lib/orgConfig';
 import { generateUniqueSlackHandle } from '../../lib/slackIntegration';
 import type { ClaudeModelId, CrewTemplateId } from '../../types/cockpit';
-import { sceneLabel } from '../views/HalftoneBackdrop';
 import { ModalFrame } from './OrgSetupModal';
 import '../../styles/extensions.css';
 
@@ -59,7 +58,7 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <ModalFrame title="New Agent" subtitle="Every agent gets its own halftone scene and Slack handle" onClose={onClose}>
+    <ModalFrame title="New Agent" onClose={onClose}>
       <form className="modal-form" onSubmit={submit}>
         <div className="field-grid">
           <label className="field">
@@ -125,14 +124,12 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
           </label>
         </div>
 
-        {template && <div className="card-meta">Starts when: {template.startsWhen}. You approve: {template.humanApproves}.</div>}
-
         <div className="preview-strip">
           <img className="scene-thumbnail" src={nextScene.src} alt={nextScene.description} />
           <div className="preview-facts">
             <div>
-              <div className="field-label">Halftone scene</div>
-              <div className="mono strong">{sceneLabel(nextScene)}</div>
+              <div className="field-label">Location</div>
+              <div className="strong">{nextScene.title}</div>
             </div>
             <div>
               <div className="field-label">Slack handle</div>

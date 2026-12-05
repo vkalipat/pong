@@ -30,37 +30,28 @@ export function TrailView() {
 
   return (
     <div className="conversation">
-      <div className="session-intro">
-        <div className="caption-line">
-          <span className="caption-lead">Trail</span>
-          <span>·</span>
-          <span className="inline-chip">SHA-256 hash chain</span>
-          <span className="inline-chip">{trail.length} entries</span>
-        </div>
-
-        <div className={`trail-verify ${v.valid ? 'ok' : 'broken'}`} role={v.valid ? 'status' : 'alert'}>
-          <span className="trail-verify-text">
-            {v.valid
-              ? `✓ Hash chain intact · ${v.checkedCount} entries verified`
-              : `✕ Chain broken at #${v.brokenAtSeq ?? '?'}: ${v.reason ?? 'hash mismatch'}`}
-          </span>
-          <div className="tool-row-right">
-            <button
-              className="inline-chip"
-              type="button"
-              disabled={busy}
-              onClick={() => run(() => controller.toggleTrailTamperDemo())}
-            >
-              {vm.telemetry.trailTampered ? 'Restore Chain' : 'Simulate Tamper'}
-            </button>
-            <button className="inline-chip" type="button" disabled={busy} onClick={() => run(() => controller.runBypassTests())}>
-              Run Bypass Test
-            </button>
-          </div>
+      <div className={`trail-verify ${v.valid ? 'ok' : 'broken'}`} role={v.valid ? 'status' : 'alert'}>
+        <span className="trail-verify-text">
+          {v.valid
+            ? `Hash chain intact · ${v.checkedCount} entries`
+            : `Chain broken at #${v.brokenAtSeq ?? '?'}: ${v.reason ?? 'hash mismatch'}`}
+        </span>
+        <div className="tool-row-right">
+          <button
+            className="inline-chip"
+            type="button"
+            disabled={busy}
+            onClick={() => run(() => controller.toggleTrailTamperDemo())}
+          >
+            {vm.telemetry.trailTampered ? 'Restore' : 'Simulate Tamper'}
+          </button>
+          <button className="inline-chip" type="button" disabled={busy} onClick={() => run(() => controller.runBypassTests())}>
+            Bypass Test
+          </button>
         </div>
       </div>
 
-      {trail.length === 0 && <div className="empty-note">No trail entries yet.</div>}
+      {trail.length === 0 && <div className="empty-note">No trail entries.</div>}
 
       <ol className="trail-list">
         {trail.map((e) => (
@@ -69,12 +60,10 @@ export function TrailView() {
               <span className="trail-seq">#{e.seq}</span>
               <span className="tool-pill mono">{e.tool}</span>
               <span className={`decision-chip ${decisionTone(e.decision)}`}>{e.decision}</span>
-              <span className="trail-time">{new Date(e.timestamp).toLocaleString()}</span>
+              <span className="trail-time">{new Date(e.timestamp).toLocaleTimeString()}</span>
             </div>
             <div className="trail-summary">{e.summary}</div>
             <dl className="trail-grid">
-              <dt>Crew</dt>
-              <dd>{e.crewName}</dd>
               <dt>Owner</dt>
               <dd>{e.owner}</dd>
               {e.planSha256 && (
@@ -89,12 +78,6 @@ export function TrailView() {
                   <dd className="mono">{e.cibaRequestId}</dd>
                 </>
               )}
-              {e.pingOneTokenFingerprint && (
-                <>
-                  <dt>Token</dt>
-                  <dd className="mono">{e.pingOneTokenFingerprint}</dd>
-                </>
-              )}
               {e.readbackSummary && (
                 <>
                   <dt>Readback</dt>
@@ -102,8 +85,8 @@ export function TrailView() {
                 </>
               )}
               <dt>Chain</dt>
-              <dd className="mono" title={`${e.prevHash} → ${e.entryHash}`}>
-                {short(e.prevHash)} → {short(e.entryHash)}
+              <dd className="mono" title={`${e.prevHash} -> ${e.entryHash}`}>
+                {short(e.prevHash)} / {short(e.entryHash)}
               </dd>
             </dl>
           </li>

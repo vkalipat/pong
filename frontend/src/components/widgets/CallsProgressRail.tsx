@@ -165,7 +165,6 @@ function TrackRow({ track }: { track: CallTrack }) {
 export function CallsProgressRail() {
   const { vm } = useCockpit();
   const { elapsedSec, throughput, tracks, repairBanner } = vm.telemetry;
-  const session = vm.activeSession;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
 
@@ -206,15 +205,13 @@ export function CallsProgressRail() {
   const peakPct = Math.round(Math.max(0, ...throughput.map((p) => p.value)) * 100);
   const title = repairBanner
     ? blocked
-      ? 'Blocked at PingOne Gate'
-      : 'Holding at PingOne Gate'
+      ? 'Blocked at Gate'
+      : 'Holding at Gate'
     : blockedCount > 0
-      ? 'Denied at PingOne Gate'
+      ? 'Denied at Gate'
       : allClear
-        ? 'All tracks verified'
-        : 'Running crew tracks';
-  const crew = session?.crewName ?? session?.name ?? 'Crew';
-  const env = session?.environment;
+        ? 'Calls verified'
+        : 'Calls';
 
   const bannerParts = repairBanner?.split(' · ') ?? [];
   const bannerCode = bannerParts.length > 1 ? bannerParts[bannerParts.length - 1] : undefined;
@@ -223,28 +220,8 @@ export function CallsProgressRail() {
   return (
     <section className="tv-card" aria-label="Subagent and tool calls">
       <header className="tv-head">
-        <span className={allClear ? 'tv-icon is-clear' : 'tv-icon'} aria-hidden="true">
-          {allClear ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-          ) : (
-            <span className="tv-dots">
-              <i />
-              <i />
-              <i />
-            </span>
-          )}
-        </span>
         <div className="tv-titles">
-          <span className="tv-title">{title}</span>
-          <span className="tv-sub">
-            {crew}
-            {env ? ` · ${env}` : ''} · <span className="tv-mono">{tracks.length} tracks</span>
-          </span>
-        </div>
-        <div className="tv-stats">
-          <span className="tv-elapsed">{elapsedSec.toFixed(1)}s</span>
+          <h3 className="tv-title">{title}</h3>
           <span className="tv-counts">
             <span className="tv-passed">{passed} passed</span>
             {blockedCount > 0 ? (
@@ -264,12 +241,11 @@ export function CallsProgressRail() {
             ) : null}
           </span>
         </div>
+        <div className="tv-stats">
+          <span className="tv-elapsed">{elapsedSec.toFixed(1)}s</span>
+          <span className="tv-mono tv-peak">peak {peakPct}%</span>
+        </div>
       </header>
-
-      <div className="tv-caption">
-        <span>Activity throughput</span>
-        <span className="tv-mono">peak {peakPct}%</span>
-      </div>
 
       <div className="tv-graph" role="img" aria-label="Normalized activity throughput with gate hold markers">
         <canvas ref={canvasRef} />
@@ -288,13 +264,6 @@ export function CallsProgressRail() {
             </span>
           </>
         ) : null}
-      </div>
-
-      <div className="tv-caption tv-foot">
-        <span>
-          {tracks.length} tracks · {elapsedSec.toFixed(1)}s
-        </span>
-        <span>Local gate sim</span>
       </div>
 
       <div className="tv-list">

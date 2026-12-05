@@ -94,13 +94,13 @@ export function HalftoneSceneChip() {
           className="scene-swatch"
           style={{ background: `linear-gradient(180deg, ${vm.activeBackground.skyHex}, ${vm.activeBackground.horizonHex})` }}
         />
-        <span className="scene-chip-label">{sceneLabel(vm.activeBackground)}</span>
+        <span>{pad2(vm.activeBackground.index)}/{HALFTONE_BACKGROUNDS.length}</span>
       </button>
       {open && (
         <div ref={drawerRef} className="scene-drawer" role="dialog" aria-label="Halftone scene gallery">
           <div className="panel-top">
-            <span className="panel-title-wrap">Halftone scenes</span>
-            <span className="mono-val">{session ? session.name : 'No session'}</span>
+            <span className="panel-title-wrap">Scenes</span>
+            <span className="mono-val">{vm.activeBackground.title}</span>
           </div>
           <div className="scene-grid">
             {HALFTONE_BACKGROUNDS.map((b) => {
