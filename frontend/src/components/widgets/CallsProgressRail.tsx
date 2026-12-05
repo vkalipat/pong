@@ -1,14 +1,34 @@
-// Panel 1 (Juice): subagent & tool-call progress. Throughput sparkline with gate hold/blocked stems,
-// a repair-banner pill, and 16-cell segmented worker bars.
-import { useEffect, useRef, useState } from 'react';
+// Inspora `tests-visualised`: header with status icon and pass/hold counts, a white area line graph of
+// calls finished per second with red/amber stems at gate holds, an inner repair card, and one row of
+// thin capsule ticks per call track.
+import { useEffect, useRef } from 'react';
 import { useCockpit, type CallTrack, type ThroughputPoint } from '../../lib/cockpitController';
 
-const SEGMENTS = 16;
-const BAR_STEP = 5; // Juice: 2.5px bars on a 5px step
-const MARKER_COLORS = { blocked: '#f43f5e', hold: '#f59e0b' } as const;
+const RATE_SCALE = 27; // throughput values are 0..1; draw them as calls finished per second
+const STEM_COLORS = { blocked: '#ef4444', hold: '#f59e0b' } as const;
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Stable 17..22 tick count per track (what fits a 416px inspector), so rows have the uneven lengths of the reference. */
+function tickCount(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i += 1) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return 17 + (h % 6);
+}
+
+type TickState = 'done' | 'head' | 'blocked' | 'rest';
+
+function trackTicks(track: CallTrack): TickState[] {
+  const n = tickCount(track.id);
+  const done = Math.min(n, Math.round((Math.max(0, Math.min(100, track.pct)) / 100) * n));
+  return Array.from({ length: n }, (_, i) => {
+    if (i < done) return 'done';
+    if (i === done && track.tone === 'red') return 'blocked';
+    if (i === done && track.tone === 'amber') return 'head';
+    return 'rest';
+  });
+}
 
 function fitCanvas(canvas: HTMLCanvasElement) {
   const rect = canvas.getBoundingClientRect();
@@ -26,115 +46,120 @@ function fitCanvas(canvas: HTMLCanvasElement) {
   return { ctx, width: rect.width, height: rect.height };
 }
 
-/** Linear interpolation of the throughput series at fraction `t` (0 = oldest, 1 = newest). */
-function sampleAt(points: readonly ThroughputPoint[], t: number): number {
-  if (points.length === 0) return 0;
-  const pos = t * (points.length - 1);
-  const i = Math.floor(pos);
-  const a = points[i]?.value ?? 0;
-  const b = points[Math.min(i + 1, points.length - 1)]?.value ?? a;
-  return a + (b - a) * (pos - i);
-}
-
-function drawSparkline(canvas: HTMLCanvasElement, points: readonly ThroughputPoint[], pulse: number, hasBanner: boolean): void {
+function drawGraph(canvas: HTMLCanvasElement, points: readonly ThroughputPoint[], pulse: number, plotRight: number): void {
   const fit = fitCanvas(canvas);
-  if (!fit) return;
+  if (!fit || points.length < 2) return;
   const { ctx, width, height } = fit;
-  const cols = Math.floor(width / BAR_STEP);
-  if (cols < 2) return;
-  const usable = Math.max(16, height - (hasBanner ? 24 : 10));
-  const barHeight = (v: number) => Math.max(3, 3 + v * (usable - 3));
+  const base = height - 1.5;
+  const top = 12;
+  const right = Math.max(40, width * plotRight);
+  const xy = points.map((p, i): [number, number] => [
+    (i / (points.length - 1)) * (right - 6) + 2,
+    base - Math.max(0, Math.min(1, p.value)) * (base - top),
+  ]);
 
-  // Bars: Juice palette (amber every 5th, yellow every 3rd, idle base), brightening toward the newest sample.
-  const tops: [number, number][] = [];
-  for (let i = 0; i < cols; i += 1) {
-    const t = i / (cols - 1);
-    const h = barHeight(sampleAt(points, t));
-    const y = height - h - 4;
-    ctx.fillStyle = i % 5 === 0 ? '#f59e0b' : i % 3 === 0 ? '#eab308' : '#647481';
-    ctx.globalAlpha = 0.35 + t * 0.65;
-    ctx.fillRect(i * BAR_STEP + 2, y, 2.5, h);
-    tops.push([i * BAR_STEP + 3.25, y]);
-  }
+  // Smooth path through the samples (midpoint quadratic curves).
+  const trace = () => {
+    ctx.moveTo(0, base);
+    ctx.lineTo(xy[0]![0], xy[0]![1]);
+    for (let i = 1; i < xy.length - 1; i += 1) {
+      const [x, y] = xy[i]!;
+      const [nx, ny] = xy[i + 1]!;
+      ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+    }
+    const last = xy[xy.length - 1]!;
+    ctx.lineTo(last[0], last[1]);
+  };
 
-  // Polyline over the bar tops.
-  ctx.globalAlpha = 0.55;
-  ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 1;
-  ctx.lineJoin = 'round';
+  // Area: soft white gradient plus the reference's halftone dot fill, clipped under the line.
+  ctx.save();
   ctx.beginPath();
-  tops.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y - 1.5) : ctx.lineTo(x, y - 1.5)));
-  ctx.stroke();
+  trace();
+  ctx.lineTo(xy[xy.length - 1]![0], base);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, top, 0, base);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  for (let y = top; y < base; y += 3) {
+    for (let x = (y / 3) % 2 === 0 ? 0 : 1.5; x < right; x += 3) ctx.fillRect(x, y, 1, 1);
+  }
+  ctx.restore();
 
-  // Gate stems: crisp vertical line with a glowing tip wherever a point carries a marker.
-  const n = points.length;
+  // Baseline and the line itself.
+  ctx.fillStyle = 'rgba(228, 228, 231, 0.55)';
+  ctx.fillRect(0, base, right, 1);
+  ctx.beginPath();
+  trace();
+  ctx.strokeStyle = '#e4e4e7';
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.shadowColor = 'rgba(255, 255, 255, 0.35)';
+  ctx.shadowBlur = 4;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Live head dot.
+  const [hx, hy] = xy[xy.length - 1]!;
+  ctx.fillStyle = '#fafafa';
+  ctx.beginPath();
+  ctx.arc(hx, hy, 2.25, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Gate stems: razor 1px line from the baseline to a glowing dot near the top.
   points.forEach((p, i) => {
     if (!p.marker) return;
-    const t = n > 1 ? i / (n - 1) : 1;
-    const x = Math.round(t * (cols - 1)) * BAR_STEP + 3.25; // centre of the nearest bar
-    const tipY = height - barHeight(p.value) - 8;
-    const color = MARKER_COLORS[p.marker];
-    ctx.globalAlpha = 0.9;
+    const color = STEM_COLORS[p.marker];
+    const x = Math.round(xy[i]![0]) + 0.5;
     ctx.fillStyle = color;
-    ctx.fillRect(x - 0.75, tipY, 1.5, height - tipY - 2);
+    ctx.globalAlpha = 0.9;
+    ctx.fillRect(x - 0.5, 7, 1, base - 7);
+    ctx.globalAlpha = 1;
     ctx.save();
     ctx.shadowColor = color;
-    ctx.shadowBlur = 8 + pulse * 6;
-    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 6 + pulse * 6;
     ctx.beginPath();
-    ctx.arc(x, tipY, 2.5 + pulse * 0.6, 0, Math.PI * 2);
+    ctx.arc(x, 7, 2.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   });
-  ctx.globalAlpha = 1;
 }
 
-function TrackRow({ track, index, filled }: { track: CallTrack; index: number; filled: boolean }) {
-  const reduced = prefersReducedMotion();
-  const count = Math.round((Math.max(0, Math.min(100, track.pct)) / 100) * SEGMENTS);
-  const status = track.statusLabel ?? (track.tone === 'green' ? 'Done' : track.tone === 'amber' ? 'Running' : 'Blocked');
-  const tip = `${track.durationSec.toFixed(1)}s · ${status} · ${Math.round(track.pct)}%`;
+function TrackRow({ track }: { track: CallTrack }) {
+  const ticks = trackTicks(track);
+  const done = track.tone === 'green';
+  const status = track.tone === 'green' ? `${track.durationSec.toFixed(1)}s` : (track.statusLabel ?? (track.tone === 'red' ? 'Blocked' : 'Running'));
   return (
-    <div className="worker-row widget-tip-host" tabIndex={0} aria-label={`${track.label}: ${tip}`}>
-      <span className="worker-name">{track.label}</span>
-      <div className="seg-bar" aria-hidden="true">
-        {Array.from({ length: SEGMENTS }, (_, i) => (
-          <div
-            key={i}
-            className={filled && i < count ? `seg-cell ${track.tone}` : 'seg-cell'}
-            style={reduced ? undefined : { transitionDelay: `${index * 90 + i * 28}ms` }}
-          />
+    <div className={done ? 'tv-row is-done' : 'tv-row'} tabIndex={0} aria-label={`${track.label}: ${status}, ${Math.round(track.pct)}%`}>
+      <span className="tv-row-name">{track.label}</span>
+      <span className="tv-ticks" aria-hidden="true">
+        {ticks.map((t, i) => (
+          <span key={i} className={`tv-tick ${t}`} />
         ))}
-      </div>
-      <span className="widget-tip" role="tooltip">
-        {tip}
       </span>
+      <span className={`tv-row-status ${track.tone}`}>{status}</span>
     </div>
   );
 }
 
 export function CallsProgressRail() {
   const { vm } = useCockpit();
-  const { elapsedSec, activeCount, throughput, tracks, repairBanner } = vm.telemetry;
+  const { elapsedSec, throughput, tracks, repairBanner } = vm.telemetry;
+  const session = vm.activeSession;
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [filled, setFilled] = useState(prefersReducedMotion);
-
-  // First paint shows empty cells, then they fill with Juice's 28ms stagger.
-  useEffect(() => {
-    if (filled) return;
-    const id = window.setTimeout(() => setFilled(true), 250);
-    return () => window.clearTimeout(id);
-  }, [filled]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const hasMarkers = throughput.some((p) => p.marker);
-    const animate = hasMarkers && !prefersReducedMotion();
+    const animate = throughput.some((p) => p.marker) && !prefersReducedMotion();
+    const plotRight = repairBanner ? 0.55 : 1;
     let raf = 0;
-    const hasBanner = Boolean(repairBanner);
     const frame = (now: number) => {
-      drawSparkline(canvas, throughput, animate ? 0.5 + 0.5 * Math.sin(now / 320) : 0, hasBanner);
+      drawGraph(canvas, throughput, animate ? 0.5 + 0.5 * Math.sin(now / 320) : 0, plotRight);
       if (animate) raf = requestAnimationFrame(frame);
     };
     frame(0);
@@ -148,40 +173,89 @@ export function CallsProgressRail() {
     };
   }, [throughput, repairBanner]);
 
-  const bannerTone = repairBanner && /hijack|blocked|denied/i.test(repairBanner) ? 'red' : 'amber';
+  const ticks = tracks.map(trackTicks);
+  const totalCalls = ticks.reduce((sum, t) => sum + t.length, 0);
+  const passed = ticks.reduce((sum, t) => sum + t.filter((s) => s === 'done').length, 0);
+  const held = tracks.filter((t) => t.tone === 'red').length;
+  const blocked = Boolean(repairBanner && /hijack|blocked|denied/i.test(repairBanner));
+  const allClear = !repairBanner && tracks.length > 0 && tracks.every((t) => t.tone === 'green' && t.pct >= 100);
+  const peak = Math.round(Math.max(0, ...throughput.map((p) => p.value)) * RATE_SCALE);
+  const title = repairBanner ? (blocked ? 'Blocked at PingOne Gate' : 'Holding at PingOne Gate') : allClear ? 'All calls verified' : 'Running crew calls';
+  const crew = session?.crewName ?? session?.name ?? 'Crew';
+  const env = session?.environment;
+
+  const bannerParts = repairBanner?.split(' · ') ?? [];
+  const bannerCode = bannerParts.length > 1 ? bannerParts[bannerParts.length - 1] : undefined;
+  const bannerTitle = bannerParts.length > 1 ? bannerParts.slice(0, -1).join(' · ') : repairBanner;
 
   return (
-    <section className="panel" aria-label="Subagent and tool calls">
-      <div className="panel-top">
-        <div className="panel-title-wrap">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-          </svg>
-          <span>Subagent &amp; Tool Calls</span>
-        </div>
-        <span className="mono-val">{elapsedSec.toFixed(1)}s</span>
-      </div>
-
-      <div className="panel-sub-row">
-        <span>Throughput / sec</span>
-        <span className="mono-val" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-          {activeCount} active
+    <section className="tv-card" aria-label="Subagent and tool calls">
+      <header className="tv-head">
+        <span className={allClear ? 'tv-icon is-clear' : 'tv-icon'} aria-hidden="true">
+          {allClear ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          ) : (
+            <span className="tv-dots">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
         </span>
+        <div className="tv-titles">
+          <span className="tv-title">{title}</span>
+          <span className="tv-sub">
+            {crew}
+            {env ? ` · ${env}` : ''} · <span className="tv-mono">{tracks.length} tracks</span>
+          </span>
+        </div>
+        <div className="tv-stats">
+          <span className="tv-elapsed">{elapsedSec.toFixed(1)}s</span>
+          <span className="tv-counts">
+            <span className="tv-passed">{passed} passed</span> ·{' '}
+            <span className={held === 0 ? 'tv-failed' : blocked ? 'tv-failed is-red' : 'tv-failed is-amber'}>
+              {held} {blocked ? 'blocked' : 'held'}
+            </span>
+          </span>
+        </div>
+      </header>
+
+      <div className="tv-caption">
+        <span>Calls finished per second</span>
+        <span className="tv-mono">peak {peak}/s</span>
       </div>
 
-      <div className="sparkline-box widget-anchor" role="img" aria-label="Live tool-call throughput sparkline">
-        <canvas id="sparklineCanvas" ref={canvasRef} />
+      <div className="tv-graph" role="img" aria-label="Calls finished per second, with gate hold markers">
+        <canvas ref={canvasRef} />
         {repairBanner ? (
-          <span className={`widget-banner-pill ${bannerTone}`} title={repairBanner}>
-            <span className="banner-dot" aria-hidden="true" />
-            {repairBanner}
-          </span>
+          <>
+            <span className="tv-graph-shade" aria-hidden="true" />
+            <span className={blocked ? 'tv-repair is-red' : 'tv-repair'} title={repairBanner}>
+              <span className="tv-repair-title">
+                <span className="tv-repair-dot" aria-hidden="true" />
+                {bannerTitle}
+              </span>
+              <span className="tv-repair-sub">
+                {bannerCode ? `${bannerCode} · ` : ''}
+                {blocked ? 'denied' : 'step-up'}
+              </span>
+            </span>
+          </>
         ) : null}
       </div>
 
-      <div className="worker-list">
-        {tracks.map((track, i) => (
-          <TrackRow key={track.id} track={track} index={i} filled={filled} />
+      <div className="tv-caption tv-foot">
+        <span>
+          {totalCalls} calls · {elapsedSec.toFixed(1)}s
+        </span>
+        <span>Gate live</span>
+      </div>
+
+      <div className="tv-list">
+        {tracks.map((track) => (
+          <TrackRow key={track.id} track={track} />
         ))}
       </div>
     </section>
