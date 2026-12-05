@@ -19,7 +19,7 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('');
   const [model, setModel] = useState<ClaudeModelId>(orgConfig.defaultModel);
   const [environment, setEnvironment] = useState(orgConfig.pingOneSandboxEnv);
-  const [selectedTools, setSelectedTools] = useState<string[]>(['pingone', 'terminal', 'diff']);
+  const [selectedTools, setSelectedTools] = useState<string[]>(['pingone', 'terminal']);
 
   const toggleTool = (id: string) => {
     setSelectedTools((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));

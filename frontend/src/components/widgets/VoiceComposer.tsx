@@ -15,10 +15,7 @@ import { PixelGridPopover } from './PixelGridPopover';
 import { useCockpit } from '../../lib/cockpitController';
 import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import {
-  checkLocalModelInstalled,
   createLocalSttClient,
-  getLocalVoiceModel,
-  LOCAL_VOICE_MODELS,
   type SttController,
 } from '../../lib/localSttClient';
 import { CLAUDE_MODELS } from '../../lib/orgConfig';
@@ -26,7 +23,7 @@ import {
   generateSimulatedSpeechFrame,
   VoiceAudioCapture,
 } from '../../lib/voiceEngine';
-import type { ComposerAttachment, LocalVoiceModelId } from '../../types/cockpit';
+import type { ComposerAttachment } from '../../types/cockpit';
 
 type PopoverId = 'attach' | 'model' | 'tools';
 type CaptureMode = 'pending' | 'live' | 'simulated' | null;
@@ -103,7 +100,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   const mic = useMicrophone();
 
   const [open, setOpen] = useState<{ id: PopoverId; anchor: HTMLElement } | null>(null);
-  const [installed, setInstalled] = useState<Partial<Record<LocalVoiceModelId, boolean>>>({});
   const [sentHint, setSentHint] = useState(false);
   const [engaged, setEngaged] = useState(false);
 
@@ -144,19 +140,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     window.clearInterval(t.partial);
     window.clearTimeout(t.finalize);
     t.words = t.partial = t.finalize = undefined;
-  }, []);
-
-  // Probe local installed voice models
-  useEffect(() => {
-    let alive = true;
-    for (const m of LOCAL_VOICE_MODELS) {
-      void checkLocalModelInstalled(m.id).then((ok) => {
-        if (alive) setInstalled((prev) => ({ ...prev, [m.id]: ok }));
-      });
-    }
-    return () => {
-      alive = false;
-    };
   }, []);
 
   // Drive VoiceBeam level smoothly during simulated listening and transcribing
@@ -485,23 +468,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     setOpen(null);
   }, []);
 
-  const selectVoiceModel = (id: LocalVoiceModelId) => {
-    if (busy) return;
-    if (id !== composer.voiceModelId) {
-      pendingFinalRef.current = null;
-      partialReqIdsRef.current.clear();
-      sttGenRef.current += 1;
-      sttRef.current?.dispose();
-      sttRef.current = null;
-      controller.updateComposer({
-        voiceModelId: id,
-        voiceModelStatus: installed[id] ? 'ready' : 'not-installed',
-        voiceModelProgress: 0,
-        voiceError: undefined,
-      });
-    }
-  };
-
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
     for (const f of Array.from(e.target.files ?? [])) {
       const id = `att-file-${f.name}-${f.size}-${f.lastModified}`;
@@ -517,13 +483,17 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   };
 
   const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
-  const mcpServers = orgConfig.importedSetup.mcpServers;
-  const activeMcp = session ? mcpServers.filter((s) => isMcpOn(session.enabledMcpServers, s)).length : 0;
+  // Show only user-imported custom MCP servers here (PingOne is already a first-class tool above).
+  const customMcpServers = orgConfig.importedSetup.mcpServers.filter(
+    (s) => s.id !== 'mcp-pong-gate' && s.id !== 'mcp-pingone' && s.name.toLowerCase() !== 'pingone',
+  );
+  const activeCustomMcp = session
+    ? customMcpServers.filter((s) => isMcpOn(session.enabledMcpServers, s)).length
+    : 0;
   const activeSelectableTools = session
     ? SELECTABLE_TOOLS.filter((t) => session.allowedTools.includes(t.id)).length
     : 0;
-  const activeToolsCount = activeSelectableTools + activeMcp;
-  const voiceSpec = getLocalVoiceModel(composer.voiceModelId);
+  const activeToolsCount = activeSelectableTools + activeCustomMcp;
 
   const inputValue = busy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
   const placeholder = listening ? 'Listening...' : transcribing ? 'Transcribing...' : 'Ask anything...';
@@ -785,10 +755,10 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                 );
               })}
 
-              {mcpServers.length > 0 && (
+              {customMcpServers.length > 0 && (
                 <>
                   <div className="iv-pop-sep" />
-                  {mcpServers.map((s) => {
+                  {customMcpServers.map((s) => {
                     const on = isMcpOn(session.enabledMcpServers, s);
                     return (
                       <button
@@ -814,25 +784,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                 </>
               )}
 
-              <div className="iv-pop-sep" />
-              {LOCAL_VOICE_MODELS.map((m) => {
-                const active = m.id === voiceSpec.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className="iv-pop-item"
-                    role="menuitemradio"
-                    aria-checked={active}
-                    disabled={busy}
-                    onClick={() => selectVoiceModel(m.id)}
-                  >
-                    <span className="pop-label">{m.label.replace(/\s*\(English\)/, '')}</span>
-                    <span className="pop-right">{active ? <CheckIcon /> : null}</span>
-                  </button>
-                );
-              })}
-
               {onOpenOrgModal && (
                 <>
                   <div className="iv-pop-sep" />
@@ -845,7 +796,7 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                       onOpenOrgModal();
                     }}
                   >
-                    <span className="pop-label">Import MCP…</span>
+                    <span className="pop-label">Add MCP…</span>
                   </button>
                 </>
               )}

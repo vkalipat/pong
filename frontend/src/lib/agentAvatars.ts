@@ -53,12 +53,10 @@ export interface SelectableTool {
   readonly gated?: boolean;
 }
 
-/** Simple user-selectable tools replacing captain/worker/harness jargon. */
+/** Focused user-selectable tools for each agent. */
 export const SELECTABLE_TOOLS: readonly SelectableTool[] = [
   { id: 'pingone', label: 'PingOne', gated: true },
   { id: 'terminal', label: 'Terminal' },
   { id: 'browser', label: 'Browser' },
-  { id: 'diff', label: 'Diff' },
   { id: 'slack', label: 'Slack' },
-  { id: 'voice', label: 'Local Voice' },
 ];
