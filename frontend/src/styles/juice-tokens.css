@@ -58,8 +58,8 @@
       --signal-cyan: #2dd4bf;
       --signal-idle: #647481;
 
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      --font-sans: 'Mona Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'Mona Sans', -apple-system, BlinkMacSystemFont, sans-serif;
 
       --radius-card: 18px;
       --radius-panel: 16px;

@@ -283,7 +283,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
       const ir = idxEl.getBoundingClientRect();
       const ics = getComputedStyle(idxEl);
       ctx.save();
-      ctx.font = `${ics.fontWeight || '500'} ${ics.fontSize || '10px'} ${ics.fontFamily || 'JetBrains Mono, monospace'}`;
+      ctx.font = `${ics.fontWeight || '500'} ${ics.fontSize || '10px'} ${ics.fontFamily || "'Mona Sans', sans-serif"}`;
       ctx.fillStyle = ics.color || '#fafafa';
       ctx.textBaseline = 'middle';
       ctx.fillText(idxEl.textContent, ir.left - menuRect.left, ir.top - menuRect.top + ir.height / 2);
@@ -311,7 +311,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     ctx.beginPath();
     ctx.rect(r.left - menuRect.left, r.top - menuRect.top - 2, r.width + 2, r.height + 4);
     ctx.clip();
-    ctx.font = `${tcs.fontWeight || '400'} ${tcs.fontSize || '12px'} ${tcs.fontFamily || 'Inter, sans-serif'}`;
+    ctx.font = `${tcs.fontWeight || '400'} ${tcs.fontSize || '12px'} ${tcs.fontFamily || "'Mona Sans', sans-serif"}`;
     ctx.fillStyle = tcs.color || 'rgba(244, 244, 245, 0.86)';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, r.left - menuRect.left, r.top - menuRect.top + r.height / 2);

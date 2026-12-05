@@ -1,6 +1,6 @@
 // Active agent chat stream: conversation messages, inline PingOne Gate approval cards with
 // clean non-clumping gooey buttons, and the bottom ThinkingOrb harness ticker.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
@@ -270,6 +270,8 @@ export interface StepUpApprovalCardProps {
   readonly now: number;
   readonly busy: boolean;
   readonly agentLabel?: string;
+  readonly agentAvatar?: ReactNode;
+  readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
   readonly onApprove: () => void;
   readonly onDeny: () => void;
@@ -280,6 +282,8 @@ export function StepUpApprovalCard({
   now,
   busy,
   agentLabel,
+  agentAvatar,
+  integrated = false,
   onOpenAgent,
   onApprove,
   onDeny,
@@ -288,15 +292,21 @@ export function StepUpApprovalCard({
   const pending = card.status === 'pending';
   const expired = pending && remaining <= 0;
   const approved = card.status === 'approved' || card.status === 'applied';
+  const toneClass = expired || card.status === 'denied' || card.status === 'expired'
+    ? ' is-denied'
+    : approved
+      ? ' is-approved'
+      : ' is-stepup';
 
   return (
-    <article className="needs-card">
+    <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
       <div className="card-header">
         <div className="card-header-left">
           <h3 className="card-title">PingOne Step-Up Approval</h3>
           {agentLabel && onOpenAgent ? (
             <button type="button" className="card-agent-link" onClick={onOpenAgent}>
-              {agentLabel}
+              {agentAvatar}
+              <span>{agentLabel}</span>
             </button>
           ) : null}
         </div>
@@ -402,21 +412,33 @@ export interface DecisionAskCardProps {
   readonly card: AskCard;
   readonly busy: boolean;
   readonly agentLabel?: string;
+  readonly agentAvatar?: ReactNode;
+  readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
   readonly onAnswer: (optionId: string) => void;
 }
 
-export function DecisionAskCard({ card, busy, agentLabel, onOpenAgent, onAnswer }: DecisionAskCardProps) {
+export function DecisionAskCard({
+  card,
+  busy,
+  agentLabel,
+  agentAvatar,
+  integrated = false,
+  onOpenAgent,
+  onAnswer,
+}: DecisionAskCardProps) {
   const chosen = card.options.find((o) => o.id === card.selectedOptionId);
   const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
+  const toneClass = card.status === 'pending' ? ' is-ask' : ' is-approved';
   return (
-    <article className="needs-card">
+    <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
       <div className="card-header">
         <div className="card-header-left">
           <h3 className="card-title">{card.title}</h3>
           {agentLabel && onOpenAgent ? (
             <button type="button" className="card-agent-link" onClick={onOpenAgent}>
-              {agentLabel}
+              {agentAvatar}
+              <span>{agentLabel}</span>
             </button>
           ) : null}
         </div>

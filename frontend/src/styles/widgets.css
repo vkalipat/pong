@@ -9,9 +9,9 @@
 .tv-card,
 .sc-card,
 .gb-card {
-  --w-sans: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  --w-sans: var(--font-body, 'Mona Sans', -apple-system, BlinkMacSystemFont, sans-serif);
   --w-heading: var(--font-heading, 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif);
-  --w-mono: var(--font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace);
+  --w-mono: var(--font-body, 'Mona Sans', -apple-system, BlinkMacSystemFont, sans-serif);
   box-sizing: border-box;
   font-family: var(--w-sans);
   font-weight: 400;
@@ -405,7 +405,7 @@
   color: #fafafa;
 }
 
-.tv-mono { font-family: var(--w-mono); }
+.tv-mono { font-family: var(--w-mono); font-variant-numeric: tabular-nums; }
 
 .tv-head {
   display: flex;
@@ -489,13 +489,13 @@
   font-family: var(--w-mono);
   font-size: var(--text-meta, 12px);
   white-space: nowrap;
-  color: rgba(244, 244, 245, 0.68);
+  color: rgba(244, 244, 245, 0.84);
   font-variant-numeric: tabular-nums;
 }
 
-.tv-passed { color: rgba(244, 244, 245, 0.84); }
-.tv-failed { color: rgba(244, 244, 245, 0.65); }
-.tv-failed.is-red { color: #fb7185; }
+.tv-passed { color: rgba(255, 255, 255, 0.94); }
+.tv-failed { color: rgba(244, 244, 245, 0.82); }
+.tv-failed.is-red { color: #fda4af; }
 
 .tv-caption {
   display: flex;
@@ -504,7 +504,7 @@
   gap: 8px;
   margin-bottom: 6px;
   font-size: var(--text-meta, 12px);
-  color: rgba(244, 244, 245, 0.65);
+  color: rgba(244, 244, 245, 0.84);
 }
 
 .tv-caption.tv-foot {
@@ -517,8 +517,8 @@
   position: relative;
   height: 86px;
   overflow: hidden;
-  background: rgba(8, 11, 15, 0.48);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(6, 9, 14, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 10px;
 }
 
@@ -605,7 +605,7 @@
   font-size: var(--text-meta, 12px);
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: rgba(244, 244, 245, 0.72);
+  color: rgba(248, 250, 252, 0.88);
   transition: color 200ms ease;
 }
 
@@ -655,10 +655,10 @@
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  color: rgba(244, 244, 245, 0.72);
+  color: rgba(248, 250, 252, 0.88);
 }
 
-.tv-row-status.red { color: #fb7185; }
+.tv-row-status.red { color: #fda4af; }
 
 /* ===================================================================== */
 /* 3. Context usage scanner (transparent inside frosted right sidebar)    */
@@ -710,7 +710,8 @@
 .sc-of {
   font-family: var(--w-mono);
   font-size: var(--text-meta, 12px);
-  color: rgba(244, 244, 245, 0.66);
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 244, 245, 0.82);
 }
 
 .sc-rescan {
@@ -743,21 +744,21 @@
   overflow: hidden;
   font-size: var(--text-meta, 12px);
   white-space: nowrap;
-  color: rgba(244, 244, 245, 0.72);
+  color: rgba(248, 250, 252, 0.86);
 }
 
 .sc-status > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.sc-status-strong { flex-shrink: 0; font-weight: 500; color: #fafafa; }
+.sc-status-strong { flex-shrink: 0; font-weight: 500; color: #ffffff; }
 .sc-status-size { flex-shrink: 0; font-family: var(--w-mono); font-variant-numeric: tabular-nums; }
-.sc-mono { overflow: hidden; font-family: var(--w-mono); font-size: var(--text-meta, 12px); text-overflow: ellipsis; color: rgba(228, 228, 231, 0.68); }
+.sc-mono { overflow: hidden; font-family: var(--w-mono); font-size: var(--text-meta, 12px); font-variant-numeric: tabular-nums; text-overflow: ellipsis; color: rgba(244, 244, 245, 0.84); }
 .sc-check { flex-shrink: 0; color: #4ade80; }
 
 .sc-bar {
   position: relative;
   height: 68px;
   border-radius: 10px;
-  background: rgba(8, 10, 14, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(6, 9, 14, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .sc-bar-canvas {
@@ -824,7 +825,7 @@
   gap: 7px;
   min-width: 0;
   font-size: var(--text-meta, 12px);
-  color: rgba(244, 244, 245, 0.82);
+  color: rgba(248, 250, 252, 0.90);
 }
 
 .sc-compact {

@@ -1,12 +1,12 @@
-/* Full-bleed animated dither cockpit shell with resizable/collapsible clear frosted sidebars.
-   Non-editorial geometric heading typeface (Plus Jakarta Sans) + Inter body + JetBrains Mono.
+/* Full-bleed animated dither cockpit shell with floating rounded frosted sidebars.
+   Two-font system: Plus Jakarta Sans (headings) + Mona Sans (body and all subfont groups).
    Zero visible scrollbars anywhere; smooth scrolling preserved. */
 
 :root {
-  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body: 'Mona Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-heading: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-sans: var(--font-body);
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-mono: var(--font-body);
 
   /* Strict 5-step type scale */
   --text-display: 24px;
@@ -29,23 +29,23 @@
   --leading-body: 1.5;
   --leading-meta: 1.4;
 
-  /* Clear light frosted glass so landmarks shine cleanly through every panel */
-  --glass-rail: linear-gradient(180deg, rgba(8, 12, 16, 0.16) 0%, rgba(8, 12, 16, 0.28) 100%);
-  --glass-head: rgba(8, 12, 16, 0.14);
-  --glass-panel: rgba(8, 12, 16, 0.52);
-  --glass-panel-hover: rgba(255, 255, 255, 0.08);
-  --glass-modal: rgba(12, 15, 19, 0.90);
-  --glass-control: rgba(255, 255, 255, 0.10);
-  --glass-control-hover: rgba(255, 255, 255, 0.17);
+  /* Balanced frosted glass: landmark shines cleanly through while text stays crisp over bright areas */
+  --glass-rail: linear-gradient(180deg, rgba(6, 10, 15, 0.44) 0%, rgba(6, 10, 15, 0.62) 100%);
+  --glass-head: rgba(6, 10, 15, 0.48);
+  --glass-panel: rgba(7, 11, 17, 0.72);
+  --glass-panel-hover: rgba(255, 255, 255, 0.10);
+  --glass-modal: rgba(10, 16, 24, 0.56);
+  --glass-control: rgba(255, 255, 255, 0.13);
+  --glass-control-hover: rgba(255, 255, 255, 0.21);
 
-  --ink-1: #fafafa;
-  --ink-2: rgba(244, 244, 245, 0.88);
-  --ink-3: rgba(244, 244, 245, 0.70);
-  --ink-4: rgba(228, 228, 231, 0.50);
+  --ink-1: #ffffff;
+  --ink-2: rgba(248, 250, 252, 0.94);
+  --ink-3: rgba(232, 238, 246, 0.84);
+  --ink-4: rgba(214, 224, 236, 0.72);
 
-  --line-1: rgba(255, 255, 255, 0.14);
-  --line-2: rgba(255, 255, 255, 0.24);
-  --line-soft: rgba(255, 255, 255, 0.09);
+  --line-1: rgba(255, 255, 255, 0.16);
+  --line-2: rgba(255, 255, 255, 0.28);
+  --line-soft: rgba(255, 255, 255, 0.11);
 
   --signal-teal: #2dd4bf;
   --signal-green: #4ade80;
@@ -285,14 +285,14 @@ input, select, textarea {
   display: flex;
   flex-direction: column;
   background: var(--glass-rail);
-  backdrop-filter: blur(8px) saturate(130%);
-  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid var(--glass-box-border);
   border-radius: var(--r-box);
   box-shadow: var(--glass-box-shadow);
   overflow: hidden;
   color: var(--ink-1);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.58);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
 }
 
 .hl-sidebar-top {
@@ -603,14 +603,14 @@ input, select, textarea {
   align-items: center;
   gap: 8px;
   padding: 13px 16px;
-  background: rgba(8, 12, 16, 0.36);
+  background: rgba(6, 10, 15, 0.56);
   border-top: 1px solid var(--line-soft);
 }
 .hl-user-name {
   flex: 1;
   min-width: 0;
   font-size: var(--text-meta);
-  color: var(--ink-2);
+  color: var(--ink-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -629,10 +629,10 @@ input, select, textarea {
   justify-content: center;
   padding: 0 9px;
   border-radius: var(--r-sm);
-  background: var(--glass-control);
-  border: 1px solid var(--line-1);
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   font-size: var(--text-meta);
-  color: var(--ink-2);
+  color: #ffffff;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .hl-foot-btn:hover {
@@ -666,13 +666,13 @@ input, select, textarea {
   gap: 10px;
   padding: 14px 20px;
   background: var(--glass-head);
-  backdrop-filter: blur(8px) saturate(130%);
-  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid var(--glass-box-border);
   border-radius: var(--r-box);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.20);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.24);
   color: var(--ink-1);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.52);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.70);
 }
 
 .hl-head-row {
@@ -837,15 +837,15 @@ input, select, textarea {
   min-height: 0;
   height: 100%;
   background: var(--glass-rail);
-  backdrop-filter: blur(8px) saturate(130%);
-  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid var(--glass-box-border);
   border-radius: var(--r-box);
   box-shadow: var(--glass-box-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.62);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
 }
 
 .hl-inspector-body {

@@ -14,10 +14,11 @@ function decisionTone(d: GateDecision): 'green' | 'amber' | 'red' {
 const short = (hash: string | undefined, n = 10) => (hash ? `${hash.slice(0, n)}…` : '—');
 
 export interface AuditTrailViewProps {
+  readonly integrated?: boolean;
   readonly onHijackCreated?: () => void;
 }
 
-export function AuditTrailView({ onHijackCreated }: AuditTrailViewProps = {}) {
+export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTrailViewProps = {}) {
   const { controller, vm } = useCockpit();
   const { trail } = vm.state;
   const v = vm.telemetry.trailVerification;
@@ -34,8 +35,8 @@ export function AuditTrailView({ onHijackCreated }: AuditTrailViewProps = {}) {
   };
 
   return (
-    <div className="conversation">
-      <div className={`trail-verify ${v.valid ? 'ok' : 'broken'}`} role={v.valid ? 'status' : 'alert'}>
+    <div className={integrated ? 'ov-trail-wrap' : 'conversation'}>
+      <div className={`trail-verify ${v.valid ? 'ok' : 'broken'}${integrated ? ' is-integrated' : ''}`} role={v.valid ? 'status' : 'alert'}>
         <span className="trail-verify-text">
           {v.valid
             ? `Hash chain intact · ${v.checkedCount} entries`
@@ -71,9 +72,9 @@ export function AuditTrailView({ onHijackCreated }: AuditTrailViewProps = {}) {
 
       {trail.length === 0 && <div className="empty-note">No audit entries.</div>}
 
-      <ol className="trail-list">
+      <ol className={integrated ? 'trail-list is-integrated' : 'trail-list'}>
         {trail.map((e) => (
-          <li key={e.id} className={`trail-entry${!v.valid && v.brokenAtSeq === e.seq ? ' broken' : ''}`}>
+          <li key={e.id} className={`trail-entry${integrated ? ' is-integrated' : ''}${!v.valid && v.brokenAtSeq === e.seq ? ' broken' : ''}`}>
             <div className="trail-entry-head">
               <span className="trail-seq">#{e.seq}</span>
               <span className="tool-pill mono">{e.tool}</span>

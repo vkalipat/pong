@@ -358,7 +358,7 @@ function PongCockpitShell() {
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize telemetry panel"
+          aria-label="Resize runtime panel"
           aria-valuemin={RIGHT_MIN}
           aria-valuemax={maxRightForViewport}
           aria-valuenow={rightOpen ? effRight : 0}
@@ -369,8 +369,8 @@ function PongCockpitShell() {
           <button
             type="button"
             className={`hl-edge-toggle${rightOpen ? '' : ' is-closed'}`}
-            aria-label={rightOpen ? 'Close telemetry panel' : 'Open telemetry panel'}
-            title={rightOpen ? 'Close telemetry panel' : 'Open telemetry panel'}
+            aria-label={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
+            title={rightOpen ? 'Close runtime panel' : 'Open runtime panel'}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setRightOpen((o) => !o)}
           >
@@ -381,9 +381,9 @@ function PongCockpitShell() {
         </div>
 
         {showRight && (
-          <aside className="hl-inspector" aria-label="Gate Telemetry">
+          <aside className="hl-inspector" aria-label="Runtime">
             <div className="hl-inspector-head">
-              <h2 className="hl-inspector-title">Gate Telemetry</h2>
+              <h2 className="hl-inspector-title">Runtime</h2>
               <Liquid
                 ref={filterWrapRef}
                 className="hl-goo-tabs"
@@ -392,7 +392,7 @@ function PongCockpitShell() {
                 fill="#ffffff"
                 shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
                 role="group"
-                aria-label="Filter telemetry panels"
+                aria-label="Filter runtime panels"
               >
                 {filterPill.width > 0 && (
                   <Liquid.Item
