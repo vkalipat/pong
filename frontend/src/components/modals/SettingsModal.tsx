@@ -15,6 +15,7 @@ import {
   testModelRouteConnector,
   testPingOneConnector,
   testSlackConnector,
+  validateImportedMcpServer,
   type ConnectorTestResult,
 } from '../../lib/toolRegistry';
 import type { AnthropicOrgConfig, AnthropicRouteKind, SlackAgentBinding, SlackWorkspaceConfig } from '../../types/cockpit';
@@ -248,12 +249,20 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
   const [newGated, setNewGated] = useState(true);
   const [connectorNotice, setConnectorNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Live connector probe states
+  // Live connector probe states (generation-guarded against stale async responses)
   const [pingTest, setPingTest] = useState<ConnectorTestResult | null>(null);
   const [pingTesting, setPingTesting] = useState(false);
+  const [gateUrlError, setGateUrlError] = useState<string | null>(null);
   const [routeTest, setRouteTest] = useState<ConnectorTestResult | null>(null);
   const [slackTest, setSlackTest] = useState<ConnectorTestResult | null>(null);
   const [mcpTests, setMcpTests] = useState<Record<string, ConnectorTestResult | 'testing'>>({});
+  const pingGenRef = useRef(0);
+  const mcpGenRef = useRef<Record<string, number>>({});
+  const gateServer = setup.mcpServers.find((m) => m.id === 'mcp-pong-gate');
+  const [gateUrlDraft, setGateUrlDraft] = useState(gateServer?.endpointOrCommand ?? '');
+  useEffect(() => {
+    setGateUrlDraft(gateServer?.endpointOrCommand ?? '');
+  }, [gateServer?.endpointOrCommand]);
 
   // Moving liquid highlight in left settings nav
   const navRef = useRef<HTMLDivElement>(null);
@@ -307,7 +316,6 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
 
   const manifest = generateSlackAppManifest(slackWorkspace, slackBindings);
   const recentMentions = [...slackMentions].reverse().slice(0, 4);
-  const gateServer = setup.mcpServers.find((m) => m.id === 'mcp-pong-gate');
 
   const patch = (p: Partial<AnthropicOrgConfig>) => controller.updateOrgConfig(p);
 
@@ -324,20 +332,35 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
   };
 
   const runPingTest = async () => {
+    const gen = ++pingGenRef.current;
     setPingTesting(true);
     try {
-      setPingTest(await testPingOneConnector(org));
+      const res = await testPingOneConnector(org);
+      if (gen === pingGenRef.current) setPingTest(res);
     } finally {
-      setPingTesting(false);
+      if (gen === pingGenRef.current) setPingTesting(false);
     }
   };
 
   const runMcpTest = async (serverId: string) => {
     const server = setup.mcpServers.find((m) => m.id === serverId);
     if (!server) return;
+    const gen = (mcpGenRef.current[serverId] ?? 0) + 1;
+    mcpGenRef.current[serverId] = gen;
     setMcpTests((prev) => ({ ...prev, [serverId]: 'testing' }));
-    const res = await testMcpConnector(server);
-    setMcpTests((prev) => ({ ...prev, [serverId]: res }));
+    try {
+      const res = await testMcpConnector(server);
+      if (mcpGenRef.current[serverId] === gen) {
+        setMcpTests((prev) => ({ ...prev, [serverId]: res }));
+      }
+    } catch {
+      if (mcpGenRef.current[serverId] === gen) {
+        setMcpTests((prev) => ({
+          ...prev,
+          [serverId]: { status: 'err', label: 'Error', detail: 'Connector test failed.' },
+        }));
+      }
+    }
   };
 
   const addPreset = (presetId: string) => {
@@ -358,13 +381,16 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
 
   const addCustomConnector = (e: FormEvent) => {
     e.preventDefault();
-    const built = createCustomMcpServer({
-      name: newName,
-      transport: newTransport,
-      endpointOrCommand: newEndpoint,
-      gatedByPingOne: newGated,
-      enabled: true,
-    });
+    const built = createCustomMcpServer(
+      {
+        name: newName,
+        transport: newTransport,
+        endpointOrCommand: newEndpoint,
+        gatedByPingOne: newGated,
+        enabled: true,
+      },
+      setup.mcpServers,
+    );
     if (!built.ok) {
       setConnectorNotice({ ok: false, text: built.error });
       return;
@@ -386,17 +412,25 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
 
   const importServers = () => {
     const result = parseImportedMcpJson(rawJson);
+    const errors = [...result.errors];
+    const runningExisting = [...setup.mcpServers];
     let addedCount = 0;
     for (const s of result.servers) {
-      if (controller.addMcpServer(s).added) addedCount += 1;
+      const valid = validateImportedMcpServer(s, runningExisting);
+      if (!valid.ok) {
+        errors.push(valid.error);
+        continue;
+      }
+      if (controller.addMcpServer(s).added) {
+        runningExisting.push(s);
+        addedCount += 1;
+      }
     }
-    const skipped = result.servers.length - addedCount;
     const parts = [
       `Imported ${addedCount} connector${addedCount === 1 ? '' : 's'}.`,
-      ...(skipped > 0 ? [`${skipped} already present.`] : []),
-      ...result.errors,
+      ...errors,
     ];
-    setImportMsg({ ok: result.errors.length === 0 || addedCount > 0, text: parts.join(' ') });
+    setImportMsg({ ok: errors.length === 0 || addedCount > 0, text: parts.join(' ') });
     if (addedCount > 0) setRawJson('');
   };
 
@@ -416,7 +450,13 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
         className="set-input mono"
         value={org[f] ?? ''}
         onChange={(e) => {
-          setRouteTest(null);
+          if (f === 'pingOneHomeEnv' || f === 'pingOneSandboxEnv') {
+            pingGenRef.current += 1;
+            setPingTest(null);
+            setPingTesting(false);
+          } else {
+            setRouteTest(null);
+          }
           patch({ [f]: e.target.value } as Partial<AnthropicOrgConfig>);
         }}
       />
@@ -532,17 +572,23 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
                     <span className="set-row-label">Gate URL</span>
                     <input
                       className="set-input mono"
-                      value={gateServer.endpointOrCommand}
+                      value={gateUrlDraft}
                       onChange={(e) => {
+                        const next = e.target.value;
+                        setGateUrlDraft(next);
+                        pingGenRef.current += 1;
                         setPingTest(null);
-                        controller.setOrgMcpServerState('mcp-pong-gate', { endpointOrCommand: e.target.value });
+                        setPingTesting(false);
+                        const res = controller.setOrgMcpServerState('mcp-pong-gate', { endpointOrCommand: next });
+                        setGateUrlError(res.error ?? null);
                       }}
                     />
                   </label>
                 )}
               </div>
 
-              {pingTest && <div className={`set-note ${pingTest.status}`}>{pingTest.detail}</div>}
+              {gateUrlError && <div className="set-note err">{gateUrlError}</div>}
+              {!gateUrlError && pingTest && <div className={`set-note ${pingTest.status}`}>{pingTest.detail}</div>}
 
               <div className="set-group">
                 <div className="set-row">
@@ -642,8 +688,16 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
                           <button
                             type="button"
                             className={`set-gate-pill${m.gatedByPingOne ? ' on' : ''}`}
-                            disabled={m.id === 'mcp-pong-gate'}
-                            title={m.gatedByPingOne ? 'Enforced via PingOne Gate' : 'Direct (not allowed in gated mode)'}
+                            disabled={core}
+                            title={
+                              m.id === 'mcp-pong-gate'
+                                ? 'Always enforced via PingOne Gate'
+                                : m.id === 'mcp-pingone'
+                                  ? 'Direct PingOne server (workers use pong-gate)'
+                                  : m.gatedByPingOne
+                                    ? 'Enforced via PingOne Gate'
+                                    : 'Direct (not allowed in gated mode)'
+                            }
                             onClick={() => controller.setOrgMcpServerState(m.id, { gatedByPingOne: !m.gatedByPingOne })}
                           >
                             {m.gatedByPingOne ? 'Gate' : 'Direct'}
@@ -691,6 +745,12 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
                             aria-label={`Remove ${m.name}`}
                             title="Remove connector"
                             onClick={() => {
+                              mcpGenRef.current[m.id] = (mcpGenRef.current[m.id] ?? 0) + 1;
+                              setMcpTests((prev) => {
+                                const next = { ...prev };
+                                delete next[m.id];
+                                return next;
+                              });
                               controller.removeMcpServer(m.id);
                               setConnectorNotice({ ok: true, text: `Removed ${m.name}.` });
                             }}

@@ -286,25 +286,43 @@ describe('CockpitController', () => {
     expect(schemaSlice.detail).toContain('github');
     expect(vmAfterAdd.telemetry.sessionChecks.some((c) => c.name === 'github.mcp')).toBe(true);
 
-    // Connector-aware turn executes against the enabled connector
+    // Connector-aware turn executes against the enabled connector with honest [sim] logging
     const activeId = vmAfterAdd.activeSession!.id;
     ctrl.updateSessionModel(activeId, 'claude-haiku-5-5');
     ctrl.sendDirectiveToSession(activeId, 'check github pull requests');
     await new Promise((r) => setTimeout(r, 460));
-    expect(ctrl.getSnapshot().activeSession!.messages.at(-1)?.text).toMatch(/Queried github connector/i);
+    expect(ctrl.getSnapshot().activeSession!.messages.at(-1)?.text).toMatch(/Simulated github connector check/i);
+    expect(ctrl.getSnapshot().state.trail.at(-1)?.summary).toMatch(/^\[sim\] /);
 
-    // Turning connector off disables it on active session and blocks ungated toggle in gate-enforced mode
+    // Tenant-plan prompts still take precedence over custom connector mentions
+    ctrl.sendDirectiveToSession(activeId, 'update bank tenant policy and open github issue');
+    await new Promise((r) => setTimeout(r, 640));
+    expect(ctrl.getSnapshot().activeSession!.messages.at(-1)?.parsedAskCardIds?.length).toBeGreaterThan(0);
+
+    // Core server policy protection: stock direct mcp-pingone cannot be relabeled gated or removed
+    ctrl.setOrgMcpServerState('mcp-pingone', { gatedByPingOne: true });
+    expect(
+      ctrl.getSnapshot().state.orgConfig.importedSetup.mcpServers.find((m) => m.id === 'mcp-pingone')?.gatedByPingOne,
+    ).toBe(false);
+    expect(ctrl.removeMcpServer('mcp-pingone')).toBe(false);
+    expect(ctrl.removeMcpServer('mcp-pong-gate')).toBe(false);
+
+    // Turning connector off org-wide revokes it from ALL sessions (including inactive ones)
+    const otherSessionId = ctrl.getSnapshot().state.sessions.find((s) => s.id !== activeId)!.id;
+    ctrl.updateSessionHarnessMode(otherSessionId, 'captain');
+    ctrl.toggleSessionMcpServer(otherSessionId, gh.id);
+    expect(ctrl.getSnapshot().state.sessions.find((s) => s.id === otherSessionId)!.enabledMcpServers).toContain(gh.id);
     ctrl.setOrgMcpServerState(gh.id, { enabled: false, gatedByPingOne: false });
     expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).not.toContain(gh.id);
+    expect(ctrl.getSnapshot().state.sessions.find((s) => s.id === otherSessionId)!.enabledMcpServers).not.toContain(gh.id);
     ctrl.updateSessionHarnessMode(activeId, 'gate-enforced');
     expect(ctrl.setOrgMcpServerState(gh.id, { enabled: true }).blockedByGate).toBe(true);
 
-    // Removing a custom connector cleans sessions; removing mcp-pong-gate is refused
-    expect(ctrl.removeMcpServer('mcp-pong-gate')).toBe(false);
+    // Removing a custom connector cleans sessions cleanly
     expect(ctrl.removeMcpServer(gh.id)).toBe(true);
     expect(ctrl.getSnapshot().state.orgConfig.importedSetup.mcpServers.some((m) => m.id === gh.id)).toBe(false);
 
-    // Onboarding applies identity, model, tools, preset connectors, and Slack channel cleanly
+    // Onboarding applies identity, model, tools, preset connectors, invalidates stale pending step-up, and supports deselection
     const linear = createMcpServerFromPreset('linear', { enabled: true })!;
     ctrl.completeOnboarding({
       userDisplayName: 'Vedant',
@@ -332,6 +350,65 @@ describe('CockpitController', () => {
     expect(afterOb.activeSession!.allowedTools).toContain('read_brief');
     expect(afterOb.activeSession!.enabledMcpServers).toContain('mcp-linear');
     expect(afterOb.state.slackWorkspace.defaultChannels).toContain('#ping-ops');
+    // Seeded step-up card bound to old owner/sandbox was invalidated when workspace changed
+    const oldStepUp = afterOb.state.cards.find((c) => c.kind === 'step-up')!;
+    expect(oldStepUp.status).toBe('expired');
+    expect((await ctrl.approveStepUp(oldStepUp.id)).ok).toBe(false);
+
+    // Re-running onboarding and deselecting Linear disables it org-wide and on sessions
+    ctrl.completeOnboarding({
+      userDisplayName: 'Vedant',
+      userEmail: 'vedant@pingidentity.com',
+      pingOneHomeEnv: 'home-main',
+      pingOneSandboxEnv: 'retail-sandbox',
+      pingOneSsoEnabled: true,
+      route: 'bedrock',
+      bedrockRegion: 'us-west-2',
+      bedrockRoleArn: 'arn:aws:iam::123456789012:role/pong-bedrock',
+      defaultModel: 'claude-sonnet-5-5',
+      starterTools: ['pingone'],
+      addedMcpServers: [],
+      disabledPresetIds: ['mcp-linear'],
+    });
+    expect(ctrl.getSnapshot().state.orgConfig.importedSetup.mcpServers.find((m) => m.id === 'mcp-linear')?.enabled).toBe(false);
+    expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).not.toContain('mcp-linear');
     ctrl.dispose();
+  });
+
+  it('persists workspace settings across reloads sharing storage', async () => {
+    const storeMap = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, v);
+      },
+    };
+    const ctrl1 = createCockpitController({ storage });
+    await ctrl1.init();
+    ctrl1.completeOnboarding({
+      userDisplayName: 'Maya',
+      userEmail: 'maya@pingidentity.com',
+      pingOneHomeEnv: 'home-eu',
+      pingOneSandboxEnv: 'eu-demo',
+      pingOneSsoEnabled: true,
+      route: 'vertex',
+      vertexProjectId: 'ping-eu',
+      vertexRegion: 'europe-west4',
+      defaultModel: 'claude-fable-5-2',
+      starterTools: ['pingone', 'browser'],
+      addedMcpServers: [createMcpServerFromPreset('github', { enabled: true })!],
+      defaultSlackChannel: '#eu-ops',
+    });
+    ctrl1.dispose();
+
+    const ctrl2 = createCockpitController({ storage });
+    await ctrl2.init();
+    const vm2 = ctrl2.getSnapshot();
+    expect(vm2.state.orgConfig.userDisplayName).toBe('Maya');
+    expect(vm2.state.orgConfig.route).toBe('vertex');
+    expect(vm2.state.orgConfig.pingOneSandboxEnv).toBe('eu-demo');
+    expect(vm2.state.orgConfig.importedSetup.mcpServers.some((m) => m.id === 'mcp-github' && m.enabled)).toBe(true);
+    expect(vm2.state.slackWorkspace.defaultChannels).toContain('#eu-ops');
+    ctrl2.dispose();
   });
 });

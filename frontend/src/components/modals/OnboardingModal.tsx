@@ -9,6 +9,7 @@ import {
   createMcpServerFromPreset,
   MCP_CONNECTOR_PRESETS,
   testModelRouteConnector,
+  validateImportedMcpServer,
 } from '../../lib/toolRegistry';
 import type { AnthropicOrgConfig, AnthropicRouteKind, ClaudeModelId, ImportedMcpServer } from '../../types/cockpit';
 import { PongLogo } from '../PongLogo';
@@ -87,10 +88,9 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
 
   // Step 3: Tools & Connectors
   const builtinIdSet = useMemo(() => new Set(BUILTIN_TOOLS.map((t) => t.id)), []);
-  const [starterTools, setStarterTools] = useState<string[]>(() => {
-    const activeBuiltins = active ? active.allowedTools.filter((t) => builtinIdSet.has(t)) : [];
-    return activeBuiltins.length > 0 ? activeBuiltins : ['pingone', 'terminal', 'slack'];
-  });
+  const [starterTools, setStarterTools] = useState<string[]>(() =>
+    active ? active.allowedTools.filter((t) => builtinIdSet.has(t)) : ['pingone', 'terminal', 'slack'],
+  );
   const [selectedPresets, setSelectedPresets] = useState<string[]>(() =>
     MCP_CONNECTOR_PRESETS.filter((p) => org.importedSetup.mcpServers.some((m) => m.id === p.id && m.enabled)).map((p) => p.id),
   );
@@ -166,19 +166,45 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
       setImportNote({ ok: false, text: parsed.errors[0] ?? 'No connectors found.' });
       return;
     }
-    const existing = new Set([...importedExtra.map((s) => s.id), ...org.importedSetup.mcpServers.map((s) => s.id)]);
-    const fresh = parsed.servers
-      .filter((s) => !existing.has(s.id))
-      .map((s) => ({ ...s, enabled: true, gatedByPingOne: true }));
-    setImportedExtra((prev) => [...prev, ...fresh]);
-    setRawJson('');
-    setImportNote({ ok: true, text: `Staged ${fresh.length} connector${fresh.length === 1 ? '' : 's'}.` });
+    const presetPool = selectedPresets
+      .map((id) => createMcpServerFromPreset(id))
+      .filter((s): s is ImportedMcpServer => s !== null);
+    const seenPool = [...org.importedSetup.mcpServers, ...presetPool, ...importedExtra];
+    const fresh: ImportedMcpServer[] = [];
+    const errors = [...parsed.errors];
+    for (const s of parsed.servers) {
+      const check = validateImportedMcpServer(s, [...seenPool, ...fresh]);
+      if (!check.ok) {
+        errors.push(check.error);
+        continue;
+      }
+      // Keep unverified JSON imports Direct (gatedByPingOne: false) until explicitly reviewed in Settings
+      fresh.push({ ...s, enabled: true, gatedByPingOne: false });
+    }
+    if (fresh.length > 0) {
+      setImportedExtra((prev) => [...prev, ...fresh]);
+      setRawJson('');
+    }
+    setImportNote({
+      ok: fresh.length > 0 && errors.length === 0,
+      text: [
+        fresh.length > 0 ? `Staged ${fresh.length} connector${fresh.length === 1 ? '' : 's'}.` : 'No connectors staged.',
+        ...errors,
+      ].join(' '),
+    });
   };
 
   const finish = () => {
     const presetServers = selectedPresets
       .map((id) => createMcpServerFromPreset(id, { enabled: true }))
       .filter((s): s is ImportedMcpServer => s !== null);
+    const disabledPresetIds = MCP_CONNECTOR_PRESETS
+      .filter((p) => !selectedPresets.includes(p.id) && org.importedSetup.mcpServers.some((m) => m.id === p.id))
+      .map((p) => p.id);
+    const deduped = new Map<string, ImportedMcpServer>();
+    for (const s of presetServers) deduped.set(s.id, s);
+    for (const s of importedExtra) if (!deduped.has(s.id)) deduped.set(s.id, s);
+
     controller.completeOnboarding({
       userDisplayName,
       userEmail,
@@ -194,11 +220,22 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
       vertexRegion,
       defaultModel,
       starterTools,
-      addedMcpServers: [...presetServers, ...importedExtra],
+      addedMcpServers: Array.from(deduped.values()),
+      disabledPresetIds,
       defaultSlackChannel: slackChannel,
     });
     onComplete();
   };
+
+  const gateSetup = org.importedSetup;
+  const gatePolicyOk =
+    gateSetup.preToolUseGateHook && gateSetup.hookOnFailure === 'block' && gateSetup.scrubbedWorkerEnv;
+  const launchStatus =
+    routeCheck.status === 'err' || !gateSetup.preToolUseGateHook
+      ? { tone: 'err', label: routeCheck.status === 'err' ? routeCheck.label : 'Gate hook missing' }
+      : routeCheck.status === 'warn' || !gatePolicyOk
+        ? { tone: 'warn', label: routeCheck.status === 'warn' ? routeCheck.label : 'Gate policy warning' }
+        : { tone: 'ok', label: 'Route & policy ready' };
 
   const chosenModelLabel = CLAUDE_MODELS.find((m) => m.id === defaultModel)?.label.replace(/^Claude\s+/i, '') ?? defaultModel;
   const chosenToolLabels = BUILTIN_TOOLS.filter((t) => starterTools.includes(t.id)).map((t) => t.label);
@@ -228,7 +265,7 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
           contrast={20}
           fill="#ffffff"
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
-          role="tablist"
+          role="navigation"
           aria-label="Setup steps"
         >
           {pill.width > 0 && (
@@ -253,9 +290,8 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
             <button
               key={s.id}
               type="button"
-              role="tab"
               data-ob-step={s.id}
-              aria-selected={idx === stepIdx}
+              aria-current={idx === stepIdx ? 'step' : undefined}
               className={`hl-goo-tab ob-step-btn${idx === stepIdx ? ' active' : ''}`}
               onClick={() => setStepIdx(idx)}
             >
@@ -519,10 +555,11 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
               </div>
 
               <div className="ob-status-line">
-                <span className={`set-status-dot ${routeCheck.status}`}>
-                  {routeCheck.status === 'ok' ? 'Gate & route ready' : routeCheck.label}
+                <span className={`set-status-dot ${launchStatus.tone}`}>{launchStatus.label}</span>
+                <span className="set-note">
+                  PreToolUse hook {gateSetup.preToolUseGateHook ? gateSetup.hookOnFailure : 'missing'} ·{' '}
+                  {gateSetup.scrubbedWorkerEnv ? 'scrubbed worker env' : 'unscrubbed worker env'}
                 </span>
-                <span className="set-note">PreToolUse hook fail-closed · scrubbed worker env</span>
               </div>
             </div>
           )}

@@ -836,12 +836,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
                         aria-checked={on}
                         disabled={!allowedInMode}
                         title={allowedInMode ? s.endpointOrCommand : 'Enable Gate in Settings → Connectors for gated mode'}
-                        onClick={() => {
-                          if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
-                          for (const key of new Set([s.id, s.name])) {
-                            if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
-                          }
-                        }}
+                        onClick={() => controller.toggleSessionMcpServer(session.id, s.id)}
                       >
                         <span className="pop-label">{s.name}</span>
                         <span className="pop-right">

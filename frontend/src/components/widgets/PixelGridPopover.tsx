@@ -443,7 +443,10 @@ export function PixelGridPopover({
       (selected ?? firstBtn ?? root).focus({ preventScroll: true });
       return;
     }
-    const selector = role === 'listbox' ? '[role="option"]' : '[role^="menuitem"]';
+    const selector =
+      role === 'listbox'
+        ? '[role="option"]:not([disabled]):not([aria-disabled="true"])'
+        : '[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])';
     const items = root.querySelectorAll<HTMLElement>(selector);
     const active = root.querySelector<HTMLElement>(
       `${selector}[aria-checked="true"], ${selector}[aria-selected="true"]`,
@@ -465,7 +468,10 @@ export function PixelGridPopover({
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
-    const selector = role === 'listbox' ? '[role="option"]' : '[role^="menuitem"]';
+    const selector =
+      role === 'listbox'
+        ? '[role="option"]:not([disabled]):not([aria-disabled="true"])'
+        : '[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])';
     const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(selector) ?? []);
     if (items.length === 0) return;
     const i = items.indexOf(document.activeElement as HTMLElement);

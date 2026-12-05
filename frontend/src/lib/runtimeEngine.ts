@@ -419,40 +419,16 @@ export function buildSessionCheckSpecs(
     },
   ];
 
-  if (allowed.has('terminal')) {
+  for (const tool of BUILTIN_TOOLS) {
+    if (tool.id === 'pingone') continue;
+    if (!allowed.has(tool.id)) continue;
     tracks.push({
-      id: 'terminal',
-      name: 'terminal-sandbox.sh',
-      count: scaleCount(15),
-      startT: 0.22,
-      endT: 0.74,
-      durationSec: Number((1.9 * speedFactor).toFixed(1)),
-      failIndices: [],
-      repairedIndices: [],
-      acceptedRiskIndices: [],
-    });
-  }
-  if (allowed.has('browser')) {
-    tracks.push({
-      id: 'browser',
-      name: 'signon-preview.spec',
-      count: scaleCount(14),
-      startT: 0.3,
-      endT: 0.82,
-      durationSec: Number((2.4 * speedFactor).toFixed(1)),
-      failIndices: [],
-      repairedIndices: [],
-      acceptedRiskIndices: [],
-    });
-  }
-  if (allowed.has('slack')) {
-    tracks.push({
-      id: 'slack',
-      name: 'slack-allowlist.ts',
-      count: scaleCount(12),
-      startT: 0.36,
-      endT: 0.86,
-      durationSec: Number((1.6 * speedFactor).toFixed(1)),
+      id: tool.id,
+      name: tool.checkFileName,
+      count: scaleCount(tool.checkBaseCount),
+      startT: tool.checkStartT,
+      endT: tool.checkEndT,
+      durationSec: Number((tool.checkDurationSec * speedFactor).toFixed(1)),
       failIndices: [],
       repairedIndices: [],
       acceptedRiskIndices: [],
@@ -771,35 +747,7 @@ export function planAgentTurn(
     };
   }
 
-  // 5b. Registered custom MCP connectors (GitHub, Linear, PagerDuty, Jira, or user-added servers)
-  for (const server of getCustomMcpServers(orgConfig)) {
-    const token = server.name.trim().toLowerCase();
-    if (!token || token.length < 2) continue;
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
-      if (!isMcpServerEnabledOnSession(session, server)) {
-        return {
-          kind: 'tool-disabled',
-          requiredTool: server.name,
-          requiredMcpId: server.id,
-          phases: [{ phase: 'searching', label: 'Checking connector allowlist…' }],
-          summaryText: `Connector "${server.name}" is off for this agent. Enable it in Tools or Settings → Connectors.`,
-        };
-      }
-      return {
-        kind: 'mcp-check',
-        requiredTool: server.name,
-        requiredMcpId: server.id,
-        phases: [
-          { phase: 'connecting', label: `Connecting to ${server.name}…` },
-          { phase: 'searching', label: `Querying ${server.name} (${server.transport})…` },
-        ],
-        summaryText: `Queried ${server.name} connector (${server.transport}: ${server.endpointOrCommand}) under ${tag}; ${server.gatedByPingOne ? 'writes enforced by PingOne Gate.' : 'direct read completed.'}`,
-      };
-    }
-  }
-
-  // 6. Tenant / policy / plan / build / revision request
+  // 6. Tenant / policy / plan / build / revision request (takes precedence over connector names)
   if (/\b(bank|tenant|policy|build|oidc|population|mfa|revise|revision|keep|enforce|update)\b/i.test(lower)) {
     if (readOnly) {
       return {
@@ -829,6 +777,42 @@ export function planAgentTurn(
       requiredTool: 'PingOne',
       phases,
       summaryText: `Drafted a scoped ${session.environment} plan with ${modelShort} (${effort} effort).`,
+    };
+  }
+
+  // 6b. Registered custom MCP connectors (explicit @name mention for any name, or whole-word match for 3+ char names)
+  const matchedServers = getCustomMcpServers(orgConfig).filter((server) => {
+    const token = server.name.trim().toLowerCase();
+    if (!token) return false;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const explicitPattern = new RegExp(`(?<![\\w-])@${escaped}(?![\\w-])`, 'i');
+    if (explicitPattern.test(lower)) return true;
+    if (token.length < 3) return false;
+    return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, 'i').test(lower);
+  });
+  if (matchedServers.length > 0) {
+    // Prefer an enabled matched connector if multiple are mentioned together
+    const chosen = matchedServers.find((s) => isMcpServerEnabledOnSession(session, s)) ?? matchedServers[0]!;
+    if (!isMcpServerEnabledOnSession(session, chosen)) {
+      return {
+        kind: 'tool-disabled',
+        requiredTool: chosen.name,
+        requiredMcpId: chosen.id,
+        phases: [{ phase: 'searching', label: 'Checking connector allowlist…' }],
+        summaryText: `Connector "${chosen.name}" is off for this agent. Enable it in Tools or Settings → Connectors.`,
+      };
+    }
+    return {
+      kind: 'mcp-check',
+      requiredTool: chosen.name,
+      requiredMcpId: chosen.id,
+      phases: [
+        { phase: 'connecting', label: `Simulating ${chosen.name} check…` },
+        { phase: 'searching', label: `Reading ${chosen.name} (${chosen.transport})…` },
+      ],
+      summaryText: readOnly
+        ? `Simulated read-only check for ${chosen.name} connector (local simulation, ${chosen.transport}, ${tag}); writes disabled in read-only mode.`
+        : `Simulated ${chosen.name} connector check (local simulation, ${chosen.transport}, ${tag}); ${chosen.gatedByPingOne ? 'writes enforced by PingOne Gate.' : 'direct read simulated.'}`,
     };
   }
 

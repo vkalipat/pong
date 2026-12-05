@@ -42,7 +42,7 @@ npm run install:voice-model
 1. Open **Settings > Connectors** to enable built-in MCP presets (`GitHub`, `Linear`, `PagerDuty`, `Jira`), add a custom HTTP or stdio server, or paste `.mcp.json` / `~/.claude.json`.
 2. Imported JSON keeps only server name, transport, and endpoint or command. Credentials inside `env` or `headers` are discarded, and imported servers start disabled.
 3. Click **Test** on any connector to run a live HTTP probe or stdio command check. When running the frontend alone without a local Pong Gate daemon, loopback `/mcp/gate` reports `Local sim`.
-4. To add a new built-in tool or curated preset in code, add one entry to `BUILTIN_TOOLS` or `MCP_CONNECTOR_PRESETS` in `frontend/src/lib/toolRegistry.ts`. Context budgets, Tools menus, onboarding, and check tracks update automatically.
+4. To add a new built-in tool or curated preset in code, add one entry to `BUILTIN_TOOLS` or `MCP_CONNECTOR_PRESETS` in `frontend/src/lib/toolRegistry.ts`. Context budgets, Tools menus, onboarding, and built-in check tracks update automatically (the Checks panel shows up to two active custom MCP tracks at a time).
 
 ## Security Model
 

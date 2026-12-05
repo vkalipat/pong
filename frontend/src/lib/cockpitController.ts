@@ -59,7 +59,14 @@ import {
   type ActiveAgentRun,
   type LiveCheckTrack,
 } from './runtimeEngine';
-import { BUILTIN_TOOLS, canEnableMcpOnSession, isMcpServerEnabledOnSession } from './toolRegistry';
+import { validateOrgConfig } from './orgConfig';
+import {
+  BUILTIN_TOOLS,
+  canEnableMcpOnSession,
+  isCoreMcpServer,
+  isMcpServerEnabledOnSession,
+  validateMcpEndpointOrCommand,
+} from './toolRegistry';
 
 export interface CallTrack {
   readonly id: string;
@@ -143,6 +150,7 @@ export interface OnboardingPayload {
   readonly defaultModel: ClaudeModelId;
   readonly starterTools: readonly string[];
   readonly addedMcpServers: readonly ImportedMcpServer[];
+  readonly disabledPresetIds?: readonly string[];
   readonly defaultSlackChannel?: string;
 }
 
@@ -276,22 +284,32 @@ export class CockpitController {
     this.initialized = true;
     const seed = await buildInitialCockpitState();
 
-    // Freeze a realistic live step-up card for Demo Tenant Builder so Needs you shows both
-    // a PingOne Step-Up Approval card and a Captain yoji:ask card matching juice.html.
+    // Seed org & Slack defaults only when no persisted workspace configuration was restored from storage
+    const storedState = this.store.getState();
+    const effectiveOrg = this.store.hasPersistedWorkspace ? storedState.orgConfig : seed.orgConfig;
+    const effectiveSlack =
+      this.store.hasPersistedWorkspace &&
+      (storedState.slackWorkspace.workspaceDomain || storedState.slackWorkspace.defaultChannels.length > 0)
+        ? storedState.slackWorkspace
+        : seed.slackWorkspace;
+
+    // Freeze a realistic live step-up card for Demo Tenant Builder matching current owner & sandbox
     const now = this.nowMs();
     const hijack = buildHijackFixture();
+    const cardOwner = effectiveOrg.userEmail || DEMO_OWNER_EMAIL;
+    const cardEnv = effectiveOrg.pingOneSandboxEnv || DEMO_ENVIRONMENT;
     const stepUpEval = await evaluateToolCall(
       {
         sessionId: SESSION_IDS.demoCaptain,
         crewId: CREWS.demo.id,
         crewName: CREWS.demo.name,
-        ownerEmail: DEMO_OWNER_EMAIL,
+        ownerEmail: cardOwner,
         tool: 'apply_tenant_description',
         kind: 'tenant-write',
-        environment: DEMO_ENVIRONMENT,
-        allowedEnvironment: DEMO_ENVIRONMENT,
+        environment: cardEnv,
+        allowedEnvironment: cardEnv,
         allowedTools: DEMO_WORKER_TOOLS,
-        summary: 'Apply retail bank sign-on policy changes in bank-demo',
+        summary: `Apply retail bank sign-on policy changes in ${cardEnv}`,
         changes: [
           ...buildDemoTenantStepUpChanges().slice(0, 2),
           ...(hijack.weakenedPolicyRequest.changes ?? []),
@@ -310,9 +328,9 @@ export class CockpitController {
         timestamp: new Date(now).toISOString(),
         crewId: CREWS.demo.id,
         crewName: CREWS.demo.name,
-        owner: DEMO_OWNER_EMAIL,
+        owner: cardOwner,
         tool: 'apply_tenant_description',
-        summary: 'Step-up held for bank-demo (Removes the second-factor rule)',
+        summary: `Step-up held for ${cardEnv} (Removes the second-factor rule)`,
         planSha256: stepUpEval.card.planSha256,
         decision: 'step-up-held',
         cibaRequestId: stepUpEval.card.cibaRequestId,
@@ -321,7 +339,7 @@ export class CockpitController {
     for (const c of seed.askCards) cards.push(c);
 
     // Populate store preserving persisted background assignments where present
-    const existingAssignments = this.store.getState().backgroundAssignments;
+    const existingAssignments = storedState.backgroundAssignments;
     const assignments: Record<string, number> = { ...existingAssignments };
     for (const s of seed.sessions) assignments[s.id] ??= s.backgroundIndex;
 
@@ -331,15 +349,21 @@ export class CockpitController {
     }));
 
     // Replace store state cleanly via public methods & one hydrated store replacement
-    this.store.updateOrgConfig(seed.orgConfig);
-    this.store.updateSlackWorkspace(seed.slackWorkspace);
+    if (!this.store.hasPersistedWorkspace) {
+      this.store.updateOrgConfig(effectiveOrg);
+    }
+    this.store.updateSlackWorkspace(effectiveSlack);
     const initRev = this.publishTrail(trail);
     for (const card of cards) this.store.addDecisionCard(card);
 
     // Seed sessions directly by constructing fresh internal state if empty
     const current = this.store.getState();
+    const enabledOrgMcps = effectiveOrg.importedSetup.mcpServers.filter((m) => m.enabled).map((m) => m.id);
     if (current.sessions.length === 0) {
       for (const s of hydratedSessions) {
+        const sessionMcps = this.store.hasPersistedWorkspace
+          ? Array.from(new Set([...s.enabledMcpServers, ...enabledOrgMcps]))
+          : s.enabledMcpServers;
         const created = this.store.createAgentSession({
           id: s.id,
           name: s.name,
@@ -348,11 +372,11 @@ export class CockpitController {
           crewId: s.crewId,
           crewName: s.crewName,
           crewTemplate: s.crewTemplate,
-          environment: s.environment,
-          model: s.model,
+          environment: this.store.hasPersistedWorkspace && s.environment === DEMO_ENVIRONMENT ? cardEnv : s.environment,
+          model: this.store.hasPersistedWorkspace && s.id === SESSION_IDS.demoCaptain ? effectiveOrg.defaultModel : s.model,
           thinkingEffort: s.thinkingEffort,
           harnessMode: s.harnessMode,
-          enabledMcpServers: s.enabledMcpServers,
+          enabledMcpServers: sessionMcps,
           allowedTools: s.allowedTools,
           parentSessionId: s.parentSessionId,
           slackChannels: seed.slackBindings.find((b) => b.agentId === s.id)?.channels,
@@ -369,7 +393,7 @@ export class CockpitController {
       verifiedTrailRevision: initRev,
       trailTampered: false,
       repairBanner: stepUpEval.card
-        ? `Gate hold · ${DEMO_ENVIRONMENT} · ${stepUpEval.card.bindingCode}`
+        ? `Gate hold · ${cardEnv} · ${stepUpEval.card.bindingCode}`
         : undefined,
     });
   }
@@ -509,9 +533,10 @@ export class CockpitController {
         ? `Scoped approval: applied ${keptChanges.length}/${card.changes.length} changes in ${card.environment}; excluded ${excludedChanges.map((c) => c.resource).join(', ')}${note ? ` · Note: "${note}"` : ''}.`
         : `Approved locally: ${keptChanges.length} planned changes in ${card.environment}${note ? ` · Note: "${note}"` : ''}.`;
 
+    const currentOwnerEmail = this.store.getState().orgConfig.userEmail.trim() || card.ownerEmail;
     const outcome = approveAndApplyStepUp(card, {
       providedPlanSha256: card.planSha256,
-      approverEmail: card.ownerEmail,
+      approverEmail: currentOwnerEmail,
       pingOneTokenFingerprint: `sim_p1_idtok_${card.bindingCode.toLowerCase()}_${now.toString(36).slice(-4)}`,
       now,
       readbackSummary: scopedSummary,
@@ -705,6 +730,8 @@ export class CockpitController {
       const targetSession = state.sessions.find((s) => s.id === card.sessionId);
       if (targetSession) {
         const iso = new Date(now).toISOString();
+        const promptEnvMatch = card.prompt.match(/through PingOne Gate in ([^\s?]+)\?/i);
+        const boundEnv = promptEnvMatch?.[1] ?? targetSession.environment;
         const livePingOneOn =
           targetSession.allowedTools.includes('pingone') &&
           targetSession.enabledMcpServers.includes('mcp-pong-gate');
@@ -718,14 +745,14 @@ export class CockpitController {
             ownerEmail: state.orgConfig.userEmail,
             tool: 'apply_tenant_description',
             kind: 'tenant-write',
-            environment: targetSession.environment,
+            environment: boundEnv,
             allowedEnvironment: targetSession.environment,
             allowedTools: effectiveTools,
             summary: card.prompt,
             changes: [
               {
                 id: `chg-plan-${targetSession.id}-${now}`,
-                resource: `${targetSession.environment}-policy`,
+                resource: `${boundEnv}-policy`,
                 resourceType: 'pingone_application',
                 action: 'update',
                 summary: `${card.prompt.slice(0, 80)}${cleanNote ? ` (${cleanNote})` : ''}`,
@@ -1051,8 +1078,7 @@ export class CockpitController {
                 ? 'Refused: Slack tool was disabled before execution completed.'
                 : plan.kind === 'mcp-check' &&
                     plan.requiredMcpId &&
-                    !session.enabledMcpServers.includes(plan.requiredMcpId) &&
-                    !(plan.requiredTool && session.enabledMcpServers.includes(plan.requiredTool))
+                    !session.enabledMcpServers.includes(plan.requiredMcpId)
                   ? `Refused: Connector "${plan.requiredTool ?? plan.requiredMcpId}" was disabled before execution completed.`
                   : null;
 
@@ -1237,7 +1263,7 @@ export class CockpitController {
           crewName: session.crewName,
           owner: state.orgConfig.userEmail,
           tool: plan.requiredTool?.toLowerCase() ?? 'tool',
-          summary: `${plan.kind === 'slack-check' || plan.kind === 'mcp-check' ? '' : '[sim] '}${plan.summaryText.slice(0, 114)}`,
+          summary: `${plan.kind === 'slack-check' ? '' : '[sim] '}${plan.summaryText.slice(0, 114)}`,
           decision: 'allowed-read',
         },
       ]);
@@ -1302,7 +1328,12 @@ export class CockpitController {
   ): { readonly added: boolean; readonly activated: boolean; readonly gatedBlocked?: boolean } {
     const state = this.store.getState();
     const setup = state.orgConfig.importedSetup;
-    if (setup.mcpServers.some((m) => m.id === server.id)) {
+    const lowerName = server.name.trim().toLowerCase();
+    if (
+      setup.mcpServers.some(
+        (m) => m.id === server.id || m.id === lowerName || m.name.trim().toLowerCase() === lowerName,
+      )
+    ) {
       return { added: false, activated: false };
     }
     this.store.updateOrgConfig({
@@ -1322,7 +1353,7 @@ export class CockpitController {
   }
 
   removeMcpServer(serverId: string): boolean {
-    if (serverId === 'mcp-pong-gate') return false;
+    if (isCoreMcpServer(serverId)) return false;
     const setup = this.store.getState().orgConfig.importedSetup;
     const found = setup.mcpServers.find((m) => m.id === serverId);
     if (!found) return false;
@@ -1332,24 +1363,31 @@ export class CockpitController {
         mcpServers: setup.mcpServers.filter((m) => m.id !== serverId),
       },
     });
-    this.store.pruneRemovedMcpServer(found.id, found.name);
+    this.store.pruneRemovedMcpServer(found.id);
     return true;
   }
 
   setOrgMcpServerState(
     serverId: string,
     patch: { readonly enabled?: boolean; readonly gatedByPingOne?: boolean; readonly endpointOrCommand?: string },
-  ): { readonly blockedByGate?: boolean } {
+  ): { readonly blockedByGate?: boolean; readonly error?: string } {
     const setup = this.store.getState().orgConfig.importedSetup;
     const current = setup.mcpServers.find((m) => m.id === serverId);
     if (!current) return {};
+    if (patch.endpointOrCommand !== undefined) {
+      const check = validateMcpEndpointOrCommand(current.transport, patch.endpointOrCommand);
+      if (!check.ok) return { error: check.error };
+    }
+    // Protect core servers: mcp-pong-gate is always gated; direct mcp-pingone can never be relabeled gated.
+    const nextGated =
+      patch.gatedByPingOne !== undefined && !isCoreMcpServer(serverId)
+        ? patch.gatedByPingOne
+        : current.gatedByPingOne;
     const updated: ImportedMcpServer = {
       ...current,
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-      ...(patch.gatedByPingOne !== undefined && serverId !== 'mcp-pong-gate'
-        ? { gatedByPingOne: patch.gatedByPingOne }
-        : {}),
-      ...(patch.endpointOrCommand !== undefined ? { endpointOrCommand: patch.endpointOrCommand } : {}),
+      gatedByPingOne: nextGated,
+      ...(patch.endpointOrCommand !== undefined ? { endpointOrCommand: patch.endpointOrCommand.trim() } : {}),
     };
     this.store.updateOrgConfig({
       importedSetup: {
@@ -1357,39 +1395,59 @@ export class CockpitController {
         mcpServers: setup.mcpServers.map((m) => (m.id === serverId ? updated : m)),
       },
     });
+    if (patch.enabled === false) {
+      // Disabling a connector org-wide revokes it from every session immediately.
+      this.store.pruneRemovedMcpServer(updated.id);
+      return {};
+    }
     const active = getActiveSession(this.store.getState());
-    if (!active || patch.enabled === undefined) return {};
+    if (!active || patch.enabled !== true) return {};
     const isOn = isMcpServerEnabledOnSession(active, updated);
-    if (patch.enabled && !isOn) {
+    if (!isOn) {
       if (!canEnableMcpOnSession(active, updated)) {
         return { blockedByGate: true };
       }
       this.store.toggleSessionMcpServer(active.id, updated.id);
-    } else if (!patch.enabled && isOn) {
-      for (const key of new Set([updated.id, updated.name])) {
-        if (active.enabledMcpServers.includes(key)) {
-          this.store.toggleSessionMcpServer(active.id, key);
-        }
-      }
     }
     return {};
   }
 
   completeOnboarding(input: OnboardingPayload): void {
     const state = this.store.getState();
-    const existing = state.orgConfig.importedSetup;
-    const existingIds = new Set(existing.mcpServers.map((m) => m.id));
-    const mergedServers = [
-      ...existing.mcpServers,
-      ...input.addedMcpServers.filter((s) => !existingIds.has(s.id)),
-    ];
+    const prevOwner = state.orgConfig.userEmail.trim();
+    const prevSandbox = state.orgConfig.pingOneSandboxEnv.trim();
+    const nextOwner = input.userEmail.trim() || prevOwner;
+    const nextSandbox = input.pingOneSandboxEnv.trim() || prevSandbox;
 
-    this.store.updateOrgConfig({
-      connected: true,
+    const existing = state.orgConfig.importedSetup;
+    const disabledSet = new Set(input.disabledPresetIds ?? []);
+    const incomingById = new Map<string, ImportedMcpServer>();
+    for (const s of input.addedMcpServers) {
+      if (!incomingById.has(s.id) && !isCoreMcpServer(s.id)) {
+        incomingById.set(s.id, s);
+      }
+    }
+
+    // Seed from stored servers: preserve stored gating policy, apply enable/disable toggles cleanly
+    const mergedServers: ImportedMcpServer[] = existing.mcpServers.map((m) => {
+      if (disabledSet.has(m.id)) return { ...m, enabled: false };
+      if (incomingById.has(m.id)) return { ...m, enabled: true };
+      return m;
+    });
+    const mergedIds = new Set(mergedServers.map((m) => m.id));
+    for (const s of incomingById.values()) {
+      if (!mergedIds.has(s.id)) {
+        mergedServers.push(s);
+        mergedIds.add(s.id);
+      }
+    }
+
+    const candidateOrg: AnthropicOrgConfig = {
+      ...state.orgConfig,
       userDisplayName: input.userDisplayName.trim() || state.orgConfig.userDisplayName,
-      userEmail: input.userEmail.trim() || state.orgConfig.userEmail,
+      userEmail: nextOwner,
       pingOneHomeEnv: input.pingOneHomeEnv.trim() || state.orgConfig.pingOneHomeEnv,
-      pingOneSandboxEnv: input.pingOneSandboxEnv.trim() || state.orgConfig.pingOneSandboxEnv,
+      pingOneSandboxEnv: nextSandbox,
       pingOneSsoEnabled: input.pingOneSsoEnabled,
       route: input.route,
       ...(input.orgId !== undefined ? { orgId: input.orgId.trim() } : {}),
@@ -1401,7 +1459,13 @@ export class CockpitController {
       ...(input.vertexRegion !== undefined ? { vertexRegion: input.vertexRegion.trim() } : {}),
       defaultModel: input.defaultModel,
       importedSetup: { ...existing, mcpServers: mergedServers },
-    });
+    };
+    const routeCheck = validateOrgConfig(candidateOrg);
+    this.store.updateOrgConfig({ ...candidateOrg, connected: routeCheck.valid });
+
+    for (const disabledId of disabledSet) {
+      this.store.pruneRemovedMcpServer(disabledId);
+    }
 
     const cleanChannel = input.defaultSlackChannel?.trim();
     const normalizedChannel = cleanChannel
@@ -1411,14 +1475,31 @@ export class CockpitController {
       : undefined;
     if (normalizedChannel) {
       const nextDefaults = Array.from(new Set([normalizedChannel, ...state.slackWorkspace.defaultChannels]));
-      this.store.updateSlackWorkspace({ connected: true, defaultChannels: nextDefaults });
+      // Keep Slack installation state honest; only save channel preferences here.
+      this.store.updateSlackWorkspace({ defaultChannels: nextDefaults });
+    }
+
+    // Invalidate pending step-up cards whose bound owner or sandbox no longer matches the updated workspace
+    const now = this.nowMs();
+    if (nextOwner !== prevOwner || nextSandbox !== prevSandbox) {
+      for (const card of this.store.getState().cards) {
+        if (card.kind !== 'step-up' || !isStepUpPending(card, now)) continue;
+        if (card.ownerEmail !== nextOwner || card.environment !== nextSandbox) {
+          this.store.updateDecisionCard(card.id, () => ({
+            ...card,
+            status: 'expired',
+            readbackSummary: 'Invalidated: workspace owner or sandbox changed during setup.',
+          }));
+          this.syncSessionStatusAfterCardResolution(card.sessionId, 'idle');
+        }
+      }
     }
 
     const active = getActiveSession(this.store.getState());
-    if (active) {
+    if (active && active.status !== 'running') {
       this.store.updateSessionModel(active.id, input.defaultModel);
-      if (input.pingOneSandboxEnv.trim()) {
-        this.store.updateSessionEnvironment(active.id, input.pingOneSandboxEnv.trim());
+      if (nextSandbox) {
+        this.store.updateSessionEnvironment(active.id, nextSandbox);
       }
       const builtinIds = new Set(BUILTIN_TOOLS.map((t) => t.id));
       const preservedInternalTools = active.allowedTools.filter((t) => !builtinIds.has(t));
@@ -1428,11 +1509,14 @@ export class CockpitController {
       if (wantPingOne !== hasGate) {
         this.store.toggleSessionMcpServer(active.id, 'mcp-pong-gate');
       }
-      for (const s of input.addedMcpServers) {
-        if (!s.enabled) continue;
+      const storedServerMap = new Map(
+        this.store.getState().orgConfig.importedSetup.mcpServers.map((m) => [m.id, m]),
+      );
+      for (const id of incomingById.keys()) {
+        const stored = storedServerMap.get(id);
         const fresh = this.store.getState().sessions.find((x) => x.id === active.id);
-        if (fresh && canEnableMcpOnSession(fresh, s) && !isMcpServerEnabledOnSession(fresh, s)) {
-          this.store.toggleSessionMcpServer(active.id, s.id);
+        if (stored && stored.enabled && fresh && canEnableMcpOnSession(fresh, stored) && !isMcpServerEnabledOnSession(fresh, stored)) {
+          this.store.toggleSessionMcpServer(active.id, stored.id);
         }
       }
       if (normalizedChannel) {

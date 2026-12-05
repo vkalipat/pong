@@ -81,6 +81,8 @@ interface PersistedSlice {
   readonly activeView?: CockpitView;
   readonly backgroundAssignments?: Record<string, number>;
   readonly sessionTitles?: Record<string, string>;
+  readonly orgConfig?: AnthropicOrgConfig;
+  readonly slackWorkspace?: SlackWorkspaceConfig;
 }
 
 export function createInitialCockpitState(overrides: Partial<CockpitState> = {}): CockpitState {
@@ -161,6 +163,7 @@ export class CockpitStore {
   private readonly createId: () => string;
   private readonly seedOffset: number;
   private persistedTitles: Record<string, string>;
+  readonly hasPersistedWorkspace: boolean;
 
   constructor(initial: Partial<CockpitState> = {}, options: CockpitStoreOptions = {}) {
     this.storage = options.storage;
@@ -171,6 +174,7 @@ export class CockpitStore {
 
     const base = createInitialCockpitState(initial);
     const persisted = this.readPersisted();
+    this.hasPersistedWorkspace = Boolean(persisted.orgConfig);
     // Seed sessions passed in (e.g. demo fixtures) count as used, so new sessions never reuse their scenes.
     const assignments: Record<string, number> = { ...persisted.backgroundAssignments, ...base.backgroundAssignments };
     this.persistedTitles = { ...(persisted.sessionTitles ?? {}) };
@@ -182,6 +186,8 @@ export class CockpitStore {
     this.state = {
       ...base,
       sessions,
+      orgConfig: persisted.orgConfig ?? base.orgConfig,
+      slackWorkspace: persisted.slackWorkspace ?? base.slackWorkspace,
       activeView: persisted.activeView ?? base.activeView,
       activeSessionId: base.activeSessionId || base.sessions[0]?.id || '',
       backgroundAssignments: assignments,
@@ -299,10 +305,9 @@ export class CockpitStore {
     this.patchSession(sessionId, { environment: clean });
   }
 
-  pruneRemovedMcpServer(serverId: string, serverName?: string): void {
-    const targets = new Set([serverId, ...(serverName ? [serverName] : [])]);
+  pruneRemovedMcpServer(serverId: string): void {
     const nextSessions = this.state.sessions.map((s) => {
-      const next = s.enabledMcpServers.filter((id) => !targets.has(id));
+      const next = s.enabledMcpServers.filter((id) => id !== serverId);
       return next.length === s.enabledMcpServers.length ? s : { ...s, enabledMcpServers: next };
     });
     this.setState({ sessions: nextSessions });
@@ -341,7 +346,7 @@ export class CockpitStore {
     const registered = this.state.orgConfig.importedSetup.mcpServers;
     if (isEnabling && (session.harnessMode === 'gate-enforced' || session.harnessMode === 'worker')) {
       if (registered.length > 0) {
-        const server = registered.find((m) => m.id === serverId || m.name === serverId);
+        const server = registered.find((m) => m.id === serverId);
         if (!server || !server.gatedByPingOne) return;
       }
     }
@@ -402,7 +407,19 @@ export class CockpitStore {
   // --- org and Slack --------------------------------------------------------
 
   updateOrgConfig(patch: Partial<AnthropicOrgConfig>): void {
-    const nextOrg = { ...this.state.orgConfig, ...patch };
+    const mergedOrg = { ...this.state.orgConfig, ...patch };
+    // Enforce core MCP policy invariants: mcp-pong-gate is always gated; direct mcp-pingone is never marked gated.
+    const safeServers = mergedOrg.importedSetup.mcpServers.map((m) =>
+      m.id === 'mcp-pong-gate'
+        ? { ...m, gatedByPingOne: true }
+        : m.id === 'mcp-pingone'
+          ? { ...m, gatedByPingOne: false }
+          : m,
+    );
+    const nextOrg: AnthropicOrgConfig = {
+      ...mergedOrg,
+      importedSetup: { ...mergedOrg.importedSetup, mcpServers: safeServers },
+    };
     const nextSessions = this.state.sessions.map((s) => {
       const filtered = this.filterMcpForMode(s.enabledMcpServers, s.harnessMode, nextOrg);
       return filtered.length === s.enabledMcpServers.length ? s : { ...s, enabledMcpServers: filtered };
@@ -445,7 +462,7 @@ export class CockpitStore {
     const registered = orgConfig.importedSetup.mcpServers;
     if (registered.length === 0) return serverIds;
     return serverIds.filter((id) => {
-      const server = registered.find((m) => m.id === id || m.name === id);
+      const server = registered.find((m) => m.id === id);
       return Boolean(server?.gatedByPingOne);
     });
   }
@@ -462,7 +479,12 @@ export class CockpitStore {
   private setState(patch: Partial<CockpitState>): void {
     const prev = this.state;
     this.state = { ...prev, ...patch };
-    if (prev.activeView !== this.state.activeView || prev.backgroundAssignments !== this.state.backgroundAssignments) {
+    if (
+      prev.activeView !== this.state.activeView ||
+      prev.backgroundAssignments !== this.state.backgroundAssignments ||
+      prev.orgConfig !== this.state.orgConfig ||
+      prev.slackWorkspace !== this.state.slackWorkspace
+    ) {
       this.writePersisted();
     }
     for (const listener of [...this.listeners]) listener();
@@ -476,6 +498,8 @@ export class CockpitStore {
         activeView?: unknown;
         backgroundAssignments?: unknown;
         sessionTitles?: unknown;
+        orgConfig?: unknown;
+        slackWorkspace?: unknown;
       };
       const sessionTitles: Record<string, string> = {};
       if (parsed.sessionTitles && typeof parsed.sessionTitles === 'object' && !Array.isArray(parsed.sessionTitles)) {
@@ -483,10 +507,28 @@ export class CockpitStore {
           if (typeof v === 'string' && v.trim()) sessionTitles[k] = v.trim();
         }
       }
+      const persistedOrg =
+        parsed.orgConfig &&
+        typeof parsed.orgConfig === 'object' &&
+        !Array.isArray(parsed.orgConfig) &&
+        typeof (parsed.orgConfig as AnthropicOrgConfig).route === 'string' &&
+        typeof (parsed.orgConfig as AnthropicOrgConfig).importedSetup === 'object' &&
+        Array.isArray((parsed.orgConfig as AnthropicOrgConfig).importedSetup?.mcpServers)
+          ? (parsed.orgConfig as AnthropicOrgConfig)
+          : undefined;
+      const persistedSlack =
+        parsed.slackWorkspace &&
+        typeof parsed.slackWorkspace === 'object' &&
+        !Array.isArray(parsed.slackWorkspace) &&
+        Array.isArray((parsed.slackWorkspace as SlackWorkspaceConfig).defaultChannels)
+          ? ({ ...(parsed.slackWorkspace as SlackWorkspaceConfig), enforcePingOneGateForSlack: true as const })
+          : undefined;
       return {
         activeView: VIEWS.find((v) => v === parsed.activeView),
         backgroundAssignments: deserializeAssignments(JSON.stringify(parsed.backgroundAssignments ?? {})),
         sessionTitles,
+        ...(persistedOrg ? { orgConfig: persistedOrg } : {}),
+        ...(persistedSlack ? { slackWorkspace: persistedSlack } : {}),
       };
     } catch {
       return {};
@@ -504,6 +546,12 @@ export class CockpitStore {
       activeView: this.state.activeView,
       backgroundAssignments: { ...this.state.backgroundAssignments },
       ...(Object.keys(sessionTitles).length > 0 ? { sessionTitles } : {}),
+      ...(this.state.orgConfig.orgId || this.state.orgConfig.userEmail || this.state.orgConfig.importedSetup.mcpServers.length > 0
+        ? { orgConfig: this.state.orgConfig }
+        : {}),
+      ...(this.state.slackWorkspace.workspaceDomain || this.state.slackWorkspace.defaultChannels.length > 0
+        ? { slackWorkspace: this.state.slackWorkspace }
+        : {}),
     };
     try {
       this.storage.setItem(this.storageKey, JSON.stringify(slice));
