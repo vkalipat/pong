@@ -168,12 +168,9 @@ export function buildPixelTiles(
   return tiles;
 }
 
-/** Theme-adaptive high-contrast 6-stop palette for 4px pixel flight over light or dark liquid glass. */
+/** High-contrast 6-stop palette for 4px pixel flight over dark frosted glass. */
 export function resolvePixelAccentPalette(): readonly string[] {
-  const isLight = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
-  return isLight
-    ? ['#0d9488', '#0284c7', '#0f766e', '#2563eb', '#14b8a6', '#18181b']
-    : ['#2dd4bf', '#5eead4', '#38bdf8', '#7dd3fc', '#bae6fd', '#f8fafc'];
+  return ['#2dd4bf', '#5eead4', '#38bdf8', '#7dd3fc', '#bae6fd', '#f8fafc'];
 }
 
 function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -215,16 +212,10 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
   if (!ctx) return null;
   ctx.scale(dpr, dpr);
 
-  const isLight = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
   const cs = getComputedStyle(menuEl);
   const borderRadius = Number.parseFloat(cs.borderTopLeftRadius) || 8;
-  const bg =
-    cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)'
-      ? cs.backgroundColor
-      : isLight
-        ? 'rgba(252, 253, 255, 0.94)'
-        : 'rgba(12, 15, 19, 0.94)';
-  const border = cs.borderColor || (isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)');
+  const bg = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : 'rgba(12, 15, 19, 0.94)';
+  const border = cs.borderColor || 'rgba(255, 255, 255, 0.14)';
 
   // 1. Base frosted glass surface & crisp 1px border
   drawRoundedRectPath(ctx, 0.5, 0.5, width - 1, height - 1, borderRadius);
@@ -243,7 +234,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
   for (const sep of menuEl.querySelectorAll<HTMLElement>('.iv-pop-sep')) {
     const r = sep.getBoundingClientRect();
     if (r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.1)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.fillRect(r.left - menuRect.left, r.top - menuRect.top, r.width, Math.max(1, r.height));
   }
 
@@ -252,7 +243,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const r = row.getBoundingClientRect();
     if (r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
     drawRoundedRectPath(ctx, r.left - menuRect.left, r.top - menuRect.top, r.width, r.height, 4);
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.055)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
     ctx.fill();
   }
 
@@ -326,7 +317,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     if ('letterSpacing' in ctx && tcs.letterSpacing && tcs.letterSpacing !== 'normal') {
       (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = tcs.letterSpacing;
     }
-    ctx.fillStyle = tcs.color || (isLight ? '#09090b' : 'rgba(244, 244, 245, 0.86)');
+    ctx.fillStyle = tcs.color || 'rgba(244, 244, 245, 0.86)';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, r.left - menuRect.left, r.top - menuRect.top + r.height / 2 + 0.5);
     ctx.restore();
@@ -377,7 +368,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const sy = r.top - menuRect.top;
     const isOn = sw.classList.contains('on');
     drawRoundedRectPath(ctx, sx, sy, r.width, r.height, r.height / 2);
-    ctx.fillStyle = isOn ? '#0d9488' : (isLight ? 'rgba(15, 23, 42, 0.18)' : 'rgba(255, 255, 255, 0.16)');
+    ctx.fillStyle = isOn ? '#14b8a6' : 'rgba(255, 255, 255, 0.16)';
     ctx.fill();
     const knobR = Math.max(3, (r.height - 4) / 2);
     const kx = isOn ? sx + r.width - 2 - knobR : sx + 2 + knobR;
@@ -395,7 +386,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     const cx = r.left - menuRect.left;
     const cy = r.top - menuRect.top;
     ctx.save();
-    ctx.strokeStyle = isLight ? '#0d9488' : '#5eead4';
+    ctx.strokeStyle = '#5eead4';
     ctx.lineWidth = 1.8;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -422,7 +413,7 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
         const py = Math.min(canvas.height - 1, Math.round((row * PIXEL_TILE_SIZE + 2) * dpr));
         const i = py * stride + px * 4;
         const lum = 0.299 * imgData[i]! + 0.587 * imgData[i + 1]! + 0.114 * imgData[i + 2]!;
-        if (isLight ? lum < 210 : lum > 46) inkMask[row * cols + col] = true;
+        if (lum > 46) inkMask[row * cols + col] = true;
       }
     }
   } catch {

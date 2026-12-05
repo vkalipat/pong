@@ -115,7 +115,6 @@ export function orbPropsForSession(
     session.status === 'waiting-human' ||
     session.status === 'waiting-step-up';
 
-  const modelShort = session.model.replace('claude-', '');
   const label =
     voiceStatus === 'listening'
       ? 'Listening…'
@@ -124,10 +123,10 @@ export function orbPropsForSession(
         : activeRun
           ? activeRun.label
           : session.status === 'waiting-step-up'
-            ? `${modelShort} (${session.thinkingEffort}) · waiting on PingOne Gate approval…`
+            ? 'Waiting on PingOne Gate approval…'
             : session.status === 'waiting-human'
-              ? `${modelShort} (${session.thinkingEffort}) · waiting for your decision…`
-              : `${modelShort} (${session.thinkingEffort}) · running policy checks…`;
+              ? 'Waiting for your decision…'
+              : 'Running policy checks…';
 
   return {
     state,

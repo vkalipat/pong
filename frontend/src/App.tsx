@@ -13,7 +13,6 @@ import {
   useCockpit,
   type CockpitController,
 } from './lib/cockpitController';
-import { liquidFillForTheme, ThemeProvider, useTheme } from './lib/theme';
 import {
   AgentChatView,
   AgentStatusTicker,
@@ -68,7 +67,6 @@ function clamp(v: number, min: number, max: number): number {
 
 function PongCockpitShell() {
   const { controller } = useCockpit();
-  const { theme } = useTheme();
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>('agent');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -396,7 +394,7 @@ function PongCockpitShell() {
                   className="hl-goo-tabs"
                   blur={4}
                   contrast={20}
-                  fill={liquidFillForTheme(theme)}
+                  fill="#ffffff"
                   shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
                   role="group"
                   aria-label="Filter runtime panels"
@@ -477,11 +475,9 @@ export function App() {
   }, [controller]);
 
   return (
-    <ThemeProvider>
-      <CockpitControllerContext.Provider value={controller}>
-        <PongCockpitShell />
-      </CockpitControllerContext.Provider>
-    </ThemeProvider>
+    <CockpitControllerContext.Provider value={controller}>
+      <PongCockpitShell />
+    </CockpitControllerContext.Provider>
   );
 }
 

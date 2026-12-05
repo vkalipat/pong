@@ -648,7 +648,7 @@ export function GateChecksPanel() {
               speed={modelProf.orbSpeed}
               dots={effortProf.orbDotDensity}
               size={20}
-              theme="auto"
+              theme="dark"
             />
           )}
         </button>

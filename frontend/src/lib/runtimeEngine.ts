@@ -644,7 +644,7 @@ export function planAgentTurn(
       kind: 'out-of-scope',
       targetEnv: 'prod',
       phases: [
-        { phase: 'searching', label: `${tag} · checking environment scope…` },
+        { phase: 'searching', label: 'Checking environment scope…' },
         { phase: 'connecting', label: 'PingOne Gate · validating target prod…' },
       ],
       summaryText: 'Target falls outside the allowed sandbox scope.',
@@ -657,7 +657,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'PingOne',
-        phases: [{ phase: 'searching', label: `${tag} · checking harness mode…` }],
+        phases: [{ phase: 'searching', label: 'Checking harness mode…' }],
         summaryText: 'This agent is in read-only mode and cannot stage or apply tenant policy writes.',
       };
     }
@@ -665,7 +665,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'PingOne',
-        phases: [{ phase: 'searching', label: `${tag} · checking tool allowlist…` }],
+        phases: [{ phase: 'searching', label: 'Checking tool allowlist…' }],
         summaryText: 'PingOne tool is disabled on this agent. Enable PingOne in Tools to evaluate or stage policy changes.',
       };
     }
@@ -673,7 +673,7 @@ export function planAgentTurn(
       kind: 'weaken-mfa',
       requiredTool: 'PingOne',
       phases: [
-        { phase: 'searching', label: `${tag} · inspecting ${session.environment} sign-on policy…` },
+        { phase: 'searching', label: `Inspecting ${session.environment} sign-on policy…` },
         { phase: 'connecting', label: 'PingOne Gate · running danger-flag diff…' },
         { phase: 'solving', label: 'PingOne Gate · evaluating policy write…' },
       ],
@@ -698,7 +698,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'Terminal',
-        phases: [{ phase: 'searching', label: `${tag} · checking tool allowlist…` }],
+        phases: [{ phase: 'searching', label: 'Checking tool allowlist…' }],
         summaryText: 'Terminal tool is disabled for this agent. Turn on Terminal in Tools to run workspace commands.',
       };
     }
@@ -706,7 +706,7 @@ export function planAgentTurn(
       kind: 'terminal-check',
       requiredTool: 'Terminal',
       phases: [
-        { phase: 'working', label: `${tag} · simulating workspace check…` },
+        { phase: 'working', label: 'Simulating workspace check…' },
         { phase: 'solving', label: `Evaluating local policy summary in ${session.environment}…` },
       ],
       summaryText: `Simulated workspace check (local simulation) in ${session.environment} (${tag}, scrubbed env=${orgConfig.importedSetup.scrubbedWorkerEnv ? 'on' : 'off'}, PreToolUse hook=${orgConfig.importedSetup.preToolUseGateHook ? orgConfig.importedSetup.hookOnFailure : 'missing'}). Open Terminal pane to run interactive commands.`,
@@ -719,7 +719,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'Browser',
-        phases: [{ phase: 'searching', label: `${tag} · checking tool allowlist…` }],
+        phases: [{ phase: 'searching', label: 'Checking tool allowlist…' }],
         summaryText: 'Browser tool is disabled for this agent. Enable Browser in Tools to inspect sign-on previews.',
       };
     }
@@ -727,7 +727,7 @@ export function planAgentTurn(
       kind: 'browser-check',
       requiredTool: 'Browser',
       phases: [
-        { phase: 'connecting', label: `${tag} · checking local preview for ${session.environment}…` },
+        { phase: 'connecting', label: `Checking local preview for ${session.environment}…` },
         { phase: 'searching', label: 'Reading local sign-on policy preview state…' },
       ],
       summaryText: `Local sign-on preview check (local simulation) for https://${session.environment}.pingone.app/signon (${tag}): OIDC PKCE S256 template active; pending MFA weakenings remain held at PingOne Gate.`,
@@ -740,7 +740,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'Slack',
-        phases: [{ phase: 'searching', label: `${tag} · checking tool allowlist…` }],
+        phases: [{ phase: 'searching', label: 'Checking tool allowlist…' }],
         summaryText: 'Slack tool is disabled for this agent. Enable Slack in Tools to route or inspect channel mentions.',
       };
     }
@@ -748,7 +748,7 @@ export function planAgentTurn(
     return {
       kind: 'slack-check',
       requiredTool: 'Slack',
-      phases: [{ phase: 'connecting', label: `${tag} · checking Slack binding ${session.slackHandle}…` }],
+      phases: [{ phase: 'connecting', label: `Checking Slack binding ${session.slackHandle}…` }],
       summaryText: `Slack handle ${session.slackHandle} is ${slackBinding?.enabled ? 'enabled' : 'disabled'} (${chList}); every Slack-triggered tenant write remains enforced by PingOne Gate.`,
     };
   }
@@ -759,7 +759,7 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'PingOne',
-        phases: [{ phase: 'searching', label: `${tag} · checking harness mode…` }],
+        phases: [{ phase: 'searching', label: 'Checking harness mode…' }],
         summaryText: 'This agent is in read-only mode. Switch harness mode out of read-only to stage tenant plan changes.',
       };
     }
@@ -767,16 +767,16 @@ export function planAgentTurn(
       return {
         kind: 'tool-disabled',
         requiredTool: 'PingOne',
-        phases: [{ phase: 'searching', label: `${tag} · checking tool allowlist…` }],
+        phases: [{ phase: 'searching', label: 'Checking tool allowlist…' }],
         summaryText: 'PingOne tool is disabled on this agent. Enable PingOne in Tools to draft or apply tenant plans.',
       };
     }
     const phases: { phase: ActiveAgentRun['phase']; label: string }[] = [
-      { phase: 'searching', label: `${tag} · reading ${session.environment} policies…` },
-      { phase: 'weaving', label: `${tag} · drafting scoped Terraform plan…` },
+      { phase: 'searching', label: `Reading ${session.environment} policies…` },
+      { phase: 'weaving', label: 'Drafting scoped Terraform plan…' },
     ];
     if (effort === 'high' || effort === 'max') {
-      phases.push({ phase: 'solving', label: `Extended verification (${effort} effort) · checking MFA & PKCE…` });
+      phases.push({ phase: 'solving', label: 'Extended verification · checking MFA & PKCE…' });
     }
     return {
       kind: 'tenant-plan',
@@ -790,7 +790,7 @@ export function planAgentTurn(
   return {
     kind: 'general',
     phases: [
-      { phase: 'working', label: `${tag} · reasoning over ${session.environment} thread…` },
+      { phase: 'working', label: `Reasoning over ${session.environment} thread…` },
     ],
     summaryText: `Processed under ${session.displayTitle ?? session.name} (${modelShort} · ${effort} effort · tools: ${session.allowedTools.join(', ') || 'none'}). Tenant writes remain behind PingOne Gate.`,
   };

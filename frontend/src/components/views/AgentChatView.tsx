@@ -5,7 +5,6 @@ import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
 import { orbPropsForSession } from '../../lib/agentAvatars';
-import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
 import '../../styles/extensions.css';
 
@@ -104,7 +103,7 @@ export function AgentStatusTicker() {
             speed={orb.speed}
             dots={orb.dots}
             size={20}
-            theme="auto"
+            theme="dark"
           />
         </span>
         <span className="chat-thinking-label">{orb.label}</span>
@@ -287,7 +286,6 @@ export function StepUpApprovalCard({
   onDeny,
   onRevise,
 }: StepUpApprovalCardProps) {
-  const { theme } = useTheme();
   const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState('');
 
@@ -455,8 +453,8 @@ export function StepUpApprovalCard({
                 className="action-row goo-actions"
                 blur={4}
                 contrast={24}
-                fill={liquidFillForTheme(theme)}
-                shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.36)'}
+                fill="#ffffff"
+                shadow="inset 0 1px 0 rgba(255, 255, 255, 0.36)"
               >
                 <Liquid.Item morph={{ shape: true }} transition="snappy">
                   <button
@@ -531,7 +529,6 @@ export function DecisionAskCard({
   onAnswer,
   onSendGuidance,
 }: DecisionAskCardProps) {
-  const { theme } = useTheme();
   const [customNote, setCustomNote] = useState('');
   const chosen = card.options.find((o) => o.id === card.selectedOptionId);
   const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
@@ -569,8 +566,8 @@ export function DecisionAskCard({
               className="decision-options goo-actions"
               blur={4}
               contrast={24}
-              fill={liquidFillForTheme(theme)}
-              shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.32)'}
+              fill="#ffffff"
+              shadow="inset 0 1px 0 rgba(255, 255, 255, 0.32)"
             >
               {card.options.map((opt, i) => {
                 const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';

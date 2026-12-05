@@ -5,7 +5,6 @@ import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
-import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AnthropicRouteKind } from '../../types/cockpit';
 import { LandmarkScenePicker } from './LandmarkBackdrop';
 import { TabKindIcon, type WorkspaceTab } from './WorkspacePanes';
@@ -48,7 +47,6 @@ export function WorkspaceHeader({
   onOpenCommandT,
 }: WorkspaceHeaderProps) {
   const { vm } = useCockpit();
-  const { theme } = useTheme();
   const session = vm.activeSession;
   const bg = vm.activeBackground;
   const title = session ? sessionDisplayTitle(session, bg) : 'Pong';
@@ -102,7 +100,7 @@ export function WorkspaceHeader({
                 color={bg.horizonHex}
                 shading="plastic"
                 size={30}
-                theme="auto"
+                theme="dark"
               />
             </span>
           )}
@@ -132,7 +130,7 @@ export function WorkspaceHeader({
             className="hl-goo-tabs"
             blur={4}
             contrast={20}
-            fill={liquidFillForTheme(theme)}
+            fill="#ffffff"
             shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
             role="tablist"
             aria-label="Workspace panes"

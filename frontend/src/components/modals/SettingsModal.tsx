@@ -6,7 +6,6 @@ import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { parseImportedMcpJson, validateOrgConfig } from '../../lib/orgConfig';
 import { generateSlackAppManifest } from '../../lib/slackIntegration';
-import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AnthropicOrgConfig, AnthropicRouteKind, SlackAgentBinding } from '../../types/cockpit';
 import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
@@ -201,7 +200,6 @@ export interface SettingsModalProps {
 
 export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModalProps) {
   const { controller, vm } = useCockpit();
-  const { theme, setTheme } = useTheme();
   const { orgConfig: org, slackBindings, slackMentions, slackWorkspace, sessions } = vm.state;
   const setup = org.importedSetup;
   const check = validateOrgConfig(org);
@@ -322,7 +320,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
             className="set-nav-liquid"
             blur={4}
             contrast={20}
-            fill={liquidFillForTheme(theme)}
+            fill="#ffffff"
             shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
             role="tablist"
             aria-orientation="vertical"
@@ -375,27 +373,6 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
               </div>
 
               <div className="set-group">
-                <div className="set-row">
-                  <span className="set-row-label">Liquid glass theme</span>
-                  <div className="set-theme-group" role="group" aria-label="Appearance">
-                    <button
-                      type="button"
-                      className={`set-theme-btn${theme === 'light' ? ' active' : ''}`}
-                      aria-pressed={theme === 'light'}
-                      onClick={() => setTheme('light')}
-                    >
-                      Light
-                    </button>
-                    <button
-                      type="button"
-                      className={`set-theme-btn${theme === 'dark' ? ' active' : ''}`}
-                      aria-pressed={theme === 'dark'}
-                      onClick={() => setTheme('dark')}
-                    >
-                      Dark
-                    </button>
-                  </div>
-                </div>
                 <div className="set-row">
                   <span className="set-row-label">PingOne SSO</span>
                   <button

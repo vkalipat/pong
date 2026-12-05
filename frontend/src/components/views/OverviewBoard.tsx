@@ -8,7 +8,6 @@ import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS, CREW_TEMPLATES, THINKING_EFFORTS } from '../../lib/orgConfig';
-import { liquidFillForTheme, useTheme } from '../../lib/theme';
 import type { AgentSession } from '../../types/cockpit';
 import {
   DecisionAskCard,
@@ -51,7 +50,6 @@ export interface OverviewBoardProps {
 
 export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
   const { controller, vm } = useCockpit();
-  const { theme } = useTheme();
   const { sessions, cards: allCards } = vm.state;
   const uid = useId();
   const [section, setSection] = useState<OverviewSectionId>('approvals');
@@ -168,8 +166,8 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
             className="hl-goo-tabs ov-tabs"
             blur={4}
             contrast={20}
-            fill={liquidFillForTheme(theme)}
-            shadow={theme === 'light' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.72)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.35)'}
+            fill="#ffffff"
+            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
             role="tablist"
             aria-label="Overview sections"
           >
@@ -252,7 +250,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                   color={bg.horizonHex}
                   shading="plastic"
                   size={18}
-                  theme="auto"
+                  theme="dark"
                 />
               ) : undefined;
               return card.kind === 'step-up' ? (
@@ -362,7 +360,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                           color={bg.horizonHex}
                           shading="plastic"
                           size={28}
-                          theme="auto"
+                          theme="dark"
                           interactive
                         />
                         <div className="ov-agent-titles">
