@@ -705,7 +705,7 @@ button.inline-chip:hover:not(:disabled) {
   flex-shrink: 0;
   padding: 15px 22px 13px;
   border-bottom: 1px solid var(--line-soft);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, transparent 100%);
+  background: rgba(6, 10, 16, 0.62);
 }
 
 .ov-head-top {
@@ -745,8 +745,12 @@ button.inline-chip:hover:not(:disabled) {
   align-items: center;
   gap: 6px;
   font-size: var(--text-meta);
-  color: var(--ink-3);
+  color: rgba(248, 250, 252, 0.94);
   white-space: nowrap;
+}
+
+.ov-tabs .hl-goo-tab {
+  color: rgba(241, 245, 249, 0.88);
 }
 
 .ov-dot {
@@ -847,7 +851,7 @@ button.inline-chip:hover:not(:disabled) {
 
 .ov-agent-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -2305,7 +2309,8 @@ button.inline-chip:hover:not(:disabled) {
     flex: 1;
   }
   .crew-grid,
-  .template-grid {
+  .template-grid,
+  .ov-agent-grid {
     grid-template-columns: 1fr;
   }
   .bypass-row {

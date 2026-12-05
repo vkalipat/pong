@@ -33,10 +33,14 @@ const labelOf = <T extends string>(list: readonly { readonly id: T; readonly lab
 
 const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, '');
 
-function statusMeta(status: AgentSession['status']): { readonly label: string; readonly tone: string } {
-  if (status === 'waiting-step-up' || status === 'waiting-human') return { label: 'Needs input', tone: 'amber' };
+function statusMeta(
+  status: AgentSession['status'],
+  pendingCount: number,
+): { readonly label: string; readonly tone: string } {
+  if (pendingCount > 0) return { label: 'Needs input', tone: 'amber' };
   if (status === 'running') return { label: 'Running', tone: 'teal' };
   if (status === 'blocked') return { label: 'Held', tone: 'rose' };
+  if (status === 'done') return { label: 'Done', tone: 'green' };
   return { label: 'Ready', tone: 'green' };
 }
 
@@ -60,7 +64,10 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
       pendingBySession.set(c.sessionId, (pendingBySession.get(c.sessionId) ?? 0) + 1);
     }
   }
+  const chainChecking = vm.telemetry.trailRevision !== vm.telemetry.verifiedTrailRevision;
   const chainValid = vm.telemetry.trailVerification.valid;
+  const chainTone = chainChecking ? 'amber' : chainValid ? 'green' : 'rose';
+  const chainLabel = chainChecking ? 'Checking chain' : chainValid ? 'Chain intact' : 'Chain broken';
 
   // Moving liquid tab indicator with micro-dither sheen & corner reticles
   const tabWrapRef = useRef<HTMLDivElement>(null);
@@ -147,8 +154,8 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                 <span className="mono">{sessions.length} agents</span>
               </span>
               <span className="ov-stat">
-                <span className={`ov-dot ${chainValid ? 'green' : 'rose'}`} aria-hidden="true" />
-                <span className="mono">{chainValid ? 'Chain intact' : 'Chain broken'}</span>
+                <span className={`ov-dot ${chainTone}`} aria-hidden="true" />
+                <span className="mono">{chainLabel}</span>
               </span>
             </div>
           </div>
@@ -276,7 +283,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                 const bg = getHalftoneByIndex(s.backgroundIndex);
                 const title = sessionDisplayTitle(s, bg);
                 const pending = pendingBySession.get(s.id) ?? 0;
-                const meta = statusMeta(s.status);
+                const meta = statusMeta(s.status, pending);
                 const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === s.thinkingEffort));
                 return (
                   <article
@@ -329,6 +336,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                         <button
                           className="ov-open-btn"
                           type="button"
+                          aria-label={`Open chat with ${title}`}
                           onClick={() => onOpenAgentChat(s.id)}
                         >
                           Open
@@ -349,9 +357,14 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
               {CREW_TEMPLATES.filter((t) => t.id !== 'custom').map((t) => (
                 <div key={t.id} className="ov-tpl-row">
                   <span className="ov-dot teal" aria-hidden="true" />
-                  <span className="ov-tpl-name">{t.name}</span>
+                  <h3 className="ov-tpl-name">{t.name}</h3>
                   <span className="ov-tpl-model mono">{shortModelLabel(labelOf(CLAUDE_MODELS, t.defaultModel))}</span>
-                  <button className="ov-open-btn" type="button" onClick={() => deployTemplate(t.id)}>
+                  <button
+                    className="ov-open-btn"
+                    type="button"
+                    aria-label={`Launch ${t.name}`}
+                    onClick={() => deployTemplate(t.id)}
+                  >
                     Launch
                   </button>
                 </div>

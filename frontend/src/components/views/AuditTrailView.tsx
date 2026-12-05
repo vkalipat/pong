@@ -22,6 +22,7 @@ export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTra
   const { controller, vm } = useCockpit();
   const { trail } = vm.state;
   const v = vm.telemetry.trailVerification;
+  const checking = vm.telemetry.trailRevision !== vm.telemetry.verifiedTrailRevision;
   const [busy, setBusy] = useState(false);
 
   const run = async (action: () => Promise<unknown>) => {
@@ -36,11 +37,16 @@ export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTra
 
   return (
     <div className={integrated ? 'ov-trail-wrap' : 'conversation'}>
-      <div className={`trail-verify ${v.valid ? 'ok' : 'broken'}${integrated ? ' is-integrated' : ''}`} role={v.valid ? 'status' : 'alert'}>
+      <div
+        className={`trail-verify ${checking ? 'ok' : v.valid ? 'ok' : 'broken'}${integrated ? ' is-integrated' : ''}`}
+        role={checking || v.valid ? 'status' : 'alert'}
+      >
         <span className="trail-verify-text">
-          {v.valid
-            ? `Hash chain intact · ${v.checkedCount} entries`
-            : `Chain broken at #${v.brokenAtSeq ?? '?'}: ${v.reason ?? 'hash mismatch'}`}
+          {checking
+            ? `Checking hash chain · ${trail.length} entries…`
+            : v.valid
+              ? `Hash chain intact · ${v.checkedCount} entries`
+              : `Chain broken at #${v.brokenAtSeq ?? '?'}: ${v.reason ?? 'hash mismatch'}`}
         </span>
         <div className="tool-row-right">
           <button

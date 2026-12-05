@@ -81,6 +81,8 @@ export interface TelemetrySnapshot {
   readonly contextSlices: readonly ContextSlice[];
   readonly compacted: boolean;
   readonly trailVerification: TrailVerificationResult;
+  readonly trailRevision: number;
+  readonly verifiedTrailRevision: number;
   readonly trailTampered: boolean;
   readonly bypassResults: readonly BypassTestResult[];
   readonly lastNotice?: string;
@@ -190,6 +192,8 @@ export class CockpitController {
       contextSlices: defaultContextSlices(),
       compacted: false,
       trailVerification: { valid: true, checkedCount: 0 },
+      trailRevision: 0,
+      verifiedTrailRevision: -1,
       trailTampered: false,
       bypassResults: [],
     };
@@ -268,7 +272,7 @@ export class CockpitController {
     // Replace store state cleanly via public methods & one hydrated store replacement
     this.store.updateOrgConfig(seed.orgConfig);
     this.store.updateSlackWorkspace(seed.slackWorkspace);
-    this.store.setTrail(trail);
+    const initRev = this.publishTrail(trail);
     for (const card of cards) this.store.addDecisionCard(card);
 
     // Seed sessions directly by constructing fresh internal state if empty
@@ -301,6 +305,7 @@ export class CockpitController {
     const verification = await verifyTrailChain(this.store.getState().trail);
     this.setTelemetry({
       trailVerification: verification,
+      verifiedTrailRevision: initRev,
       trailTampered: false,
       repairBanner: stepUpEval.card
         ? `Gate hold · ${DEMO_ENVIRONMENT} · ${stepUpEval.card.bindingCode}`
@@ -374,6 +379,14 @@ export class CockpitController {
     this.store.toggleSessionMcpServer(sessionId, serverId);
   }
 
+  /** Publishes a new trail revision and marks verification pending until verifyTrailChain finishes. */
+  private publishTrail(next: readonly TrailEntry[]): number {
+    const rev = this.telemetry.trailRevision + 1;
+    this.telemetry = { ...this.telemetry, trailRevision: rev };
+    this.store.setTrail(next);
+    return rev;
+  }
+
   /** Serializes trail appends so concurrent card actions never drop an entry. */
   private enqueueTrailAppend(
     entries: readonly Parameters<typeof appendTrailEntry>[1][],
@@ -383,7 +396,7 @@ export class CockpitController {
       for (const item of entries) {
         current = await appendTrailEntry(current, item);
       }
-      this.store.setTrail(current);
+      const rev = this.publishTrail(current);
       if (this.cleanTrailBackup) {
         let backup = this.cleanTrailBackup;
         for (const item of entries) {
@@ -391,7 +404,15 @@ export class CockpitController {
         }
         this.cleanTrailBackup = backup;
       }
-      return verifyTrailChain(current);
+      const verification = await verifyTrailChain(current);
+      if (rev >= this.telemetry.verifiedTrailRevision) {
+        this.telemetry = {
+          ...this.telemetry,
+          trailVerification: verification,
+          verifiedTrailRevision: rev,
+        };
+      }
+      return verification;
     };
     const next = this.trailQueue.then(run, run);
     this.trailQueue = next.catch(() => undefined);
@@ -611,10 +632,11 @@ export class CockpitController {
       const tampered = current.map((e, i) =>
         i === 0 ? { ...e, summary: `${e.summary} [edited]` } : e,
       );
-      this.store.setTrail(tampered);
+      const rev = this.publishTrail(tampered);
       const verification = await verifyTrailChain(tampered);
       this.setTelemetry({
         trailVerification: verification,
+        verifiedTrailRevision: rev,
         trailTampered: true,
         lastNotice: `Tamper detected at seq #${verification.brokenAtSeq ?? 1}: ${verification.reason ?? 'hash mismatch'}`,
       });
@@ -622,11 +644,12 @@ export class CockpitController {
     }
 
     if (this.cleanTrailBackup) {
-      this.store.setTrail(this.cleanTrailBackup);
+      const rev = this.publishTrail(this.cleanTrailBackup);
       const verification = await verifyTrailChain(this.cleanTrailBackup);
       this.cleanTrailBackup = null;
       this.setTelemetry({
         trailVerification: verification,
+        verifiedTrailRevision: rev,
         trailTampered: false,
         lastNotice: 'Restored original hash-chained trail · all hashes verified.',
       });
