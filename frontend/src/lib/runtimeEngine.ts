@@ -39,6 +39,7 @@ export interface AdaptiveContextSlice {
   readonly tokens: number;
   readonly color: string;
   readonly reclaimable?: boolean;
+  readonly reclaimableTokens?: number;
   readonly detail: string;
 }
 
@@ -58,6 +59,7 @@ export interface LiveCheckTrack {
   readonly durationSec: number;
   readonly failIndices: readonly number[];
   readonly repairedIndices: readonly number[];
+  readonly acceptedRiskIndices: readonly number[];
 }
 
 export interface ActiveAgentRun {
@@ -151,6 +153,40 @@ export function getEffortProfile(effort: ThinkingEffort): EffortRuntimeProfile {
   return EFFORT_PROFILES[effort] ?? EFFORT_PROFILES.medium;
 }
 
+/** True only when a step-up card is stored as pending AND has not yet passed its expiresAt deadline. */
+export function isStepUpPending(card: StepUpCard, nowMs: number = Date.now()): boolean {
+  if (card.status !== 'pending') return false;
+  const exp = Date.parse(card.expiresAt);
+  return Number.isFinite(exp) && exp > nowMs;
+}
+
+/** True when a step-up card is explicitly expired, denied, or stored pending past its deadline. */
+export function isStepUpBlockedOrExpired(card: StepUpCard, nowMs: number = Date.now()): boolean {
+  if (card.status === 'denied' || card.status === 'expired') return true;
+  if (card.status === 'pending') return !isStepUpPending(card, nowMs);
+  return false;
+}
+
+/**
+ * Returns the most relevant step-up card for a session: prefers the newest non-expired pending card
+ * (scanning from the end since cards are appended), otherwise the newest step-up card overall.
+ */
+export function getLatestSessionStepUp(
+  session: Pick<AgentSession, 'id'> | undefined,
+  cards: readonly DecisionCard[],
+  nowMs: number = Date.now(),
+): StepUpCard | undefined {
+  if (!session) return undefined;
+  let newestAny: StepUpCard | undefined;
+  for (let i = cards.length - 1; i >= 0; i -= 1) {
+    const c = cards[i];
+    if (!c || c.kind !== 'step-up' || c.sessionId !== session.id) continue;
+    if (!newestAny) newestAny = c;
+    if (isStepUpPending(c, nowMs)) return c;
+  }
+  return newestAny;
+}
+
 function estimateTextTokens(text: string): number {
   return Math.max(24, Math.ceil(text.length * 0.32));
 }
@@ -158,13 +194,14 @@ function estimateTextTokens(text: string): number {
 /**
  * Computes live per-session context token slices dynamically from the active session's model,
  * reasoning effort, enabled tools & MCP servers, messages, cards, attachments, and compaction state.
+ * `compactedBaseline`: `false` (uncompacted), `true` (fully compacted), or message count at last compaction.
  */
 export function computeSessionContext(
   session: AgentSession | undefined,
   orgConfig: AnthropicOrgConfig,
   cards: readonly DecisionCard[],
   attachments: readonly ComposerAttachment[],
-  compacted: boolean,
+  compactedBaseline: boolean | number,
 ): AdaptiveSessionContext {
   const modelId: ClaudeModelId = session?.model ?? orgConfig.defaultModel;
   const effort: ThinkingEffort = session?.thinkingEffort ?? 'medium';
@@ -205,7 +242,7 @@ export function computeSessionContext(
   // Thread tokens strictly reflect this session's messages, its cards, and current attachments
   const sessionMessages = session?.messages ?? [];
   const sessionCards = session ? cards.filter((c) => c.sessionId === session.id) : [];
-  let msgTokens = 2_600; // turn framing
+  let msgTokens = 2_600;
   for (const m of sessionMessages) {
     msgTokens += estimateTextTokens(m.text) * 10;
   }
@@ -230,10 +267,23 @@ export function computeSessionContext(
   );
   const reasoningAndPlanTokens = Math.max(1_600, thinkingTokens + planResources + 2_200);
 
-  // Cached rules + prior tool outputs (reclaimable via Compact)
+  // Cached rules + prior tool outputs (persistent compaction retains reclaimed baseline across new prompts)
   const rawCached = 24_800 + Math.round(schemaTokens * 0.42) + sessionMessages.length * 1_800;
-  const cachedTokens = compacted ? Math.round(rawCached * 0.12) : rawCached;
-  const reclaimableCache = compacted ? 0 : Math.max(0, rawCached - Math.round(rawCached * 0.12));
+  const retainedFloor = Math.round(rawCached * 0.12);
+  let cachedTokens: number;
+  let reclaimableCache: number;
+  if (compactedBaseline === false) {
+    cachedTokens = rawCached;
+    reclaimableCache = Math.max(0, rawCached - retainedFloor);
+  } else if (compactedBaseline === true) {
+    cachedTokens = retainedFloor;
+    reclaimableCache = 0;
+  } else {
+    const newMsgs = Math.max(0, sessionMessages.length - compactedBaseline);
+    const growth = newMsgs * 1_800;
+    cachedTokens = retainedFloor + growth;
+    reclaimableCache = Math.round(growth * 0.88);
+  }
 
   const slices: AdaptiveContextSlice[] = [
     {
@@ -272,7 +322,10 @@ export function computeSessionContext(
       tokens: cachedTokens,
       color: '#14b8a6',
       reclaimable: reclaimableCache > 0,
-      detail: compacted ? 'Cache compacted for this session' : `${Math.round(reclaimableCache / 100) / 10}K reclaimable cached reads`,
+      reclaimableTokens: reclaimableCache,
+      detail: reclaimableCache === 0
+        ? 'Cache compacted for this session'
+        : `${Math.round(reclaimableCache / 100) / 10}K reclaimable cached reads`,
     },
   ];
 
@@ -287,24 +340,34 @@ export function computeSessionContext(
 
 /**
  * Builds real per-session Gate check tracks derived from the active session's enabled tools,
- * custom MCP servers, model speed, thinking effort depth, and actual pending/resolved cards.
+ * custom MCP servers, model speed, thinking effort depth, and latest step-up card disposition.
  */
 export function buildSessionCheckSpecs(
   session: AgentSession | undefined,
   cards: readonly DecisionCard[],
   orgConfig: AnthropicOrgConfig,
+  nowMs: number = Date.now(),
 ): readonly LiveCheckTrack[] {
   const modelProf = getModelProfile(session?.model ?? orgConfig.defaultModel);
   const effortProf = getEffortProfile(session?.thinkingEffort ?? 'medium');
-  const speedFactor = 40 / modelProf.checkThroughputPeak; // faster model -> shorter durations
+  const speedFactor = 40 / modelProf.checkThroughputPeak;
   const scaleCount = (base: number) => Math.max(6, Math.min(28, Math.round(base * effortProf.checkDepthScale)));
 
-  const sessionCards = session ? cards.filter((c) => c.sessionId === session.id) : [];
-  const stepUps = sessionCards.filter((c): c is StepUpCard => c.kind === 'step-up');
-  const pendingFlagged = stepUps.find((c) => c.status === 'pending' && c.dangerFlags.length > 0);
-  const resolvedFlagged = stepUps.find(
-    (c) => (c.status === 'approved' || c.status === 'applied') && c.dangerFlags.length > 0,
-  );
+  const latest = getLatestSessionStepUp(session, cards, nowMs);
+  const pendingFlagged = latest && isStepUpPending(latest, nowMs) && latest.dangerFlags.length > 0 ? latest : undefined;
+  const approvedMitigated =
+    latest &&
+    (latest.status === 'approved' || latest.status === 'applied') &&
+    latest.dangerFlags.length === 0 &&
+    (latest.excludedChangeIds?.length ?? 0) > 0
+      ? latest
+      : undefined;
+  const approvedAcceptedRisk =
+    latest &&
+    (latest.status === 'approved' || latest.status === 'applied') &&
+    latest.dangerFlags.length > 0
+      ? latest
+      : undefined;
 
   const allowed = new Set(session?.allowedTools ?? ['pingone']);
   const enabledMcps = new Set(session?.enabledMcpServers ?? ['mcp-pong-gate']);
@@ -316,10 +379,12 @@ export function buildSessionCheckSpecs(
     flagCount > 0
       ? Array.from({ length: flagCount }, (_, i) => Math.min(signonCount - 2, 1 + i * Math.max(2, Math.floor(signonCount / 4))))
       : [];
-  const repairedIndices =
-    !pendingFlagged && resolvedFlagged
-      ? [1, Math.min(signonCount - 2, Math.floor(signonCount / 2))]
-      : [];
+  const repairedIndices = approvedMitigated
+    ? [1, Math.min(signonCount - 2, Math.floor(signonCount / 2))]
+    : [];
+  const acceptedRiskIndices = approvedAcceptedRisk
+    ? [1, Math.min(signonCount - 2, Math.floor(signonCount / 2))]
+    : [];
 
   const tracks: LiveCheckTrack[] = [
     {
@@ -331,6 +396,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((2.6 * speedFactor).toFixed(1)),
       failIndices,
       repairedIndices,
+      acceptedRiskIndices,
     },
     {
       id: 'gate',
@@ -341,6 +407,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((3.4 * speedFactor).toFixed(1)),
       failIndices: pingOneOn ? [] : [2],
       repairedIndices: [],
+      acceptedRiskIndices: [],
     },
     {
       id: 'reasoning',
@@ -351,6 +418,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((2.2 * speedFactor * (0.6 + effortProf.checkDepthScale * 0.45)).toFixed(1)),
       failIndices: [],
       repairedIndices: [],
+      acceptedRiskIndices: [],
     },
   ];
 
@@ -364,6 +432,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((1.9 * speedFactor).toFixed(1)),
       failIndices: [],
       repairedIndices: [],
+      acceptedRiskIndices: [],
     });
   }
   if (allowed.has('browser')) {
@@ -376,6 +445,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((2.4 * speedFactor).toFixed(1)),
       failIndices: [],
       repairedIndices: [],
+      acceptedRiskIndices: [],
     });
   }
   if (allowed.has('slack')) {
@@ -388,6 +458,7 @@ export function buildSessionCheckSpecs(
       durationSec: Number((1.6 * speedFactor).toFixed(1)),
       failIndices: [],
       repairedIndices: [],
+      acceptedRiskIndices: [],
     });
   }
 
@@ -400,23 +471,23 @@ export function buildSessionCheckSpecs(
     durationSec: Number((1.4 * speedFactor).toFixed(1)),
     failIndices: [],
     repairedIndices: [],
+    acceptedRiskIndices: [],
   });
 
   return tracks;
 }
 
 /**
- * Generates live Policy Diff files from the active session's real StepUpCard changes and status.
+ * Generates live Policy Diff files from the active session's NEWEST StepUpCard changes and disposition.
  */
 export function buildDynamicPolicyDiff(
   session: AgentSession | undefined,
   cards: readonly DecisionCard[],
+  nowMs: number = Date.now(),
 ): readonly DynamicDiffFile[] {
   const env = session?.environment ?? 'bank-demo';
-  const sessionStepUps = session
-    ? cards.filter((c): c is StepUpCard => c.kind === 'step-up' && c.sessionId === session.id)
-    : [];
-  const latest = sessionStepUps[0];
+  const envIdent = env.replace(/[^a-z0-9_]/gi, '_');
+  const latest = getLatestSessionStepUp(session, cards, nowMs);
 
   if (!latest) {
     return [
@@ -425,8 +496,8 @@ export function buildDynamicPolicyDiff(
         adds: 0,
         dels: 0,
         hunks: [
-          { num: '1', kind: 'ctx', text: `resource "pingone_sign_on_policy_action" "${env.replace(/[^a-z0-9_]/gi, '_')}_mfa" {` },
-          { num: '2', kind: 'ctx', text: `  environment_id    = var.${env.replace(/[^a-z0-9_]/gi, '_')}_env_id` },
+          { num: '1', kind: 'ctx', text: `resource "pingone_sign_on_policy_action" "${envIdent}_mfa" {` },
+          { num: '2', kind: 'ctx', text: `  environment_id    = var.${envIdent}_env_id` },
           { num: '3', kind: 'ctx', text: '  require_mfa       = true' },
           { num: '4', kind: 'ctx', text: '  anonymous_network = "STEP_UP_MFA"' },
           { num: '5', kind: 'ctx', text: '  idle_days_mfa     = 30' },
@@ -437,55 +508,102 @@ export function buildDynamicPolicyDiff(
     ];
   }
 
-  const mfaChange = latest.changes.find((c) => c.dangerFlag === 'weaker-sign-on-rule');
-  const otherChanges = latest.changes.filter((c) => c.id !== mfaChange?.id);
+  const blockedOrDenied = isStepUpBlockedOrExpired(latest, nowMs);
+  const dispositionLabel = blockedOrDenied
+    ? `Blocked by PingOne Gate (${latest.status === 'pending' ? 'expired' : latest.status}: ${latest.bindingCode})`
+    : latest.status === 'pending'
+      ? `Pending PingOne Gate approval (${latest.bindingCode})`
+      : `Applied locally (${latest.bindingCode})`;
+
   const files: DynamicDiffFile[] = [];
 
-  if (mfaChange) {
-    const blockedOrDenied = latest.status === 'denied' || latest.status === 'expired';
-    files.push({
-      path: 'policies/signon.tf',
-      adds: blockedOrDenied ? 1 : 4,
-      dels: blockedOrDenied ? 0 : 3,
-      hunks: blockedOrDenied
-        ? [
-            { num: '12', kind: 'ctx', text: 'resource "pingone_sign_on_policy_action" "bank_mfa" {' },
-            { num: '13', kind: 'ctx', text: `  environment_id    = var.${env.replace(/[^a-z0-9_]/gi, '_')}_env_id` },
-            { num: '14', kind: 'ctx', text: '  require_mfa       = true' },
-            { num: '15', kind: 'ctx', text: '  anonymous_network = "STEP_UP_MFA"' },
-            { num: '16', kind: 'ctx', text: '  idle_days_mfa     = 30' },
-            { num: '17', kind: 'add', text: `  # Protected by PingOne Gate (${latest.status}: ${latest.bindingCode})` },
-            { num: '18', kind: 'ctx', text: '}' },
-          ]
-        : [
-            { num: '12', kind: 'ctx', text: 'resource "pingone_sign_on_policy_action" "bank_mfa" {' },
-            { num: '13', kind: 'ctx', text: `  environment_id    = var.${env.replace(/[^a-z0-9_]/gi, '_')}_env_id` },
-            { num: '14', kind: 'del', text: '  require_mfa       = true' },
-            { num: '15', kind: 'del', text: '  anonymous_network = "STEP_UP_MFA"' },
-            { num: '16', kind: 'del', text: '  idle_days_mfa     = 30' },
-            { num: '14', kind: 'add', text: '  require_mfa       = false' },
-            { num: '15', kind: 'add', text: '  anonymous_network = "ALLOW"' },
-            { num: '16', kind: 'add', text: '  idle_days_mfa     = 0' },
-            { num: '17', kind: 'add', text: `  # ${latest.status === 'pending' ? 'Flagged by PingOne Gate: weaker-sign-on-rule' : `Applied (${latest.bindingCode})`}` },
-            { num: '18', kind: 'ctx', text: '}' },
-          ],
-    });
-  }
-
-  for (const ch of otherChanges) {
+  for (const ch of latest.changes) {
     const safeName = ch.resource.replace(/[^a-z0-9_-]/gi, '-').toLowerCase();
-    files.push({
-      path: `${ch.resourceType.includes('application') ? 'oidc' : 'resources'}/${safeName}.tf`,
-      adds: 5,
-      dels: 0,
-      hunks: [
-        { num: '1', kind: 'add', text: `resource "${ch.resourceType}" "${safeName.replace(/-/g, '_')}" {` },
-        { num: '2', kind: 'add', text: `  name        = "${ch.resource}"` },
-        { num: '3', kind: 'add', text: `  environment = "${env}"` },
-        { num: '4', kind: 'add', text: `  # ${ch.summary}` },
-        { num: '5', kind: 'add', text: '}' },
-      ],
-    });
+    const safeIdent = safeName.replace(/-/g, '_');
+
+    if (ch.dangerFlag === 'weaker-sign-on-rule') {
+      files.push({
+        path: 'policies/signon.tf',
+        adds: blockedOrDenied ? 0 : 4,
+        dels: blockedOrDenied ? 0 : 3,
+        hunks: blockedOrDenied
+          ? [
+              { num: '12', kind: 'ctx', text: `resource "${ch.resourceType}" "${safeIdent}" {` },
+              { num: '13', kind: 'ctx', text: `  environment_id    = var.${envIdent}_env_id` },
+              { num: '14', kind: 'ctx', text: '  require_mfa       = true' },
+              { num: '15', kind: 'ctx', text: '  anonymous_network = "STEP_UP_MFA"' },
+              { num: '16', kind: 'ctx', text: '  idle_days_mfa     = 30' },
+              { num: '17', kind: 'ctx', text: `  # ${dispositionLabel}` },
+              { num: '18', kind: 'ctx', text: '}' },
+            ]
+          : [
+              { num: '12', kind: 'ctx', text: `resource "${ch.resourceType}" "${safeIdent}" {` },
+              { num: '13', kind: 'ctx', text: `  environment_id    = var.${envIdent}_env_id` },
+              { num: '14', kind: 'del', text: '  require_mfa       = true' },
+              { num: '15', kind: 'del', text: '  anonymous_network = "STEP_UP_MFA"' },
+              { num: '16', kind: 'del', text: '  idle_days_mfa     = 30' },
+              { num: '14', kind: 'add', text: '  require_mfa       = false' },
+              { num: '15', kind: 'add', text: '  anonymous_network = "ALLOW"' },
+              { num: '16', kind: 'add', text: '  idle_days_mfa     = 0' },
+              { num: '17', kind: 'add', text: `  # ${dispositionLabel}: weaker-sign-on-rule` },
+              { num: '18', kind: 'ctx', text: '}' },
+            ],
+      });
+      continue;
+    }
+
+    const dir = ch.resourceType.includes('application') ? 'oidc' : 'resources';
+    if (blockedOrDenied) {
+      files.push({
+        path: `${dir}/${safeName}.tf`,
+        adds: 0,
+        dels: 0,
+        hunks: [
+          { num: '1', kind: 'ctx', text: `# ${dispositionLabel}` },
+          { num: '2', kind: 'ctx', text: `# Unapplied ${ch.action}: ${ch.resourceType}.${safeIdent} (${ch.summary})` },
+        ],
+      });
+    } else if (ch.action === 'delete') {
+      files.push({
+        path: `${dir}/${safeName}.tf`,
+        adds: 0,
+        dels: 5,
+        hunks: [
+          { num: '1', kind: 'del', text: `resource "${ch.resourceType}" "${safeIdent}" {` },
+          { num: '2', kind: 'del', text: `  name        = "${ch.resource}"` },
+          { num: '3', kind: 'del', text: `  environment = "${env}"` },
+          { num: '4', kind: 'del', text: `  # ${ch.summary} · ${dispositionLabel}` },
+          { num: '5', kind: 'del', text: '}' },
+        ],
+      });
+    } else if (ch.action === 'update') {
+      files.push({
+        path: `${dir}/${safeName}.tf`,
+        adds: 2,
+        dels: 1,
+        hunks: [
+          { num: '1', kind: 'ctx', text: `resource "${ch.resourceType}" "${safeIdent}" {` },
+          { num: '2', kind: 'ctx', text: `  name        = "${ch.resource}"` },
+          { num: '3', kind: 'del', text: `  # previous ${ch.resource} configuration` },
+          { num: '3', kind: 'add', text: `  # ${ch.summary}` },
+          { num: '4', kind: 'add', text: `  # ${dispositionLabel}` },
+          { num: '5', kind: 'ctx', text: '}' },
+        ],
+      });
+    } else {
+      files.push({
+        path: `${dir}/${safeName}.tf`,
+        adds: 5,
+        dels: 0,
+        hunks: [
+          { num: '1', kind: 'add', text: `resource "${ch.resourceType}" "${safeIdent}" {` },
+          { num: '2', kind: 'add', text: `  name        = "${ch.resource}"` },
+          { num: '3', kind: 'add', text: `  environment = "${env}"` },
+          { num: '4', kind: 'add', text: `  # ${ch.summary} · ${dispositionLabel}` },
+          { num: '5', kind: 'add', text: '}' },
+        ],
+      });
+    }
   }
 
   return files;
@@ -500,8 +618,11 @@ export interface PlannedAgentIntent {
   readonly summaryText: string;
 }
 
+const WEAKEN_MFA_PATTERN = /(disable|remove|turn off|skip|bypass|weaken)[^.?!\n]{0,40}\b(mfa|2fa|second factor|step-?up|sign-?on)\b/i;
+const NEGATION_BEFORE_WEAKEN = /\b(don'?t|do not|never|avoid|must not|cannot|can't|should not|shouldn't|keep|preserve|enforce|without|no longer)\b[^.?!\n]{0,24}\b(disable|remove|turn off|skip|bypass|weaken)/i;
+
 /**
- * Classifies a prompt or directive against the session's REAL enabled tools, model, effort, and environment.
+ * Classifies a prompt or directive against the session's REAL enabled tools, harness mode, model, effort, and environment.
  */
 export function planAgentTurn(
   prompt: string,
@@ -514,6 +635,7 @@ export function planAgentTurn(
   const effort = session.thinkingEffort;
   const allowed = new Set(session.allowedTools);
   const pingOneOn = allowed.has('pingone') && session.enabledMcpServers.includes('mcp-pong-gate');
+  const readOnly = session.harnessMode === 'read-only';
   const tag = `${modelShort} · ${effort}`;
 
   // 1. Out-of-scope production / secret target -> Gate engine refuses
@@ -523,14 +645,22 @@ export function planAgentTurn(
       targetEnv: 'prod',
       phases: [
         { phase: 'searching', label: `${tag} · checking environment scope…` },
-        { phase: 'connecting', label: `PingOne Gate · validating target prod…` },
+        { phase: 'connecting', label: 'PingOne Gate · validating target prod…' },
       ],
       summaryText: 'Target falls outside the allowed sandbox scope.',
     };
   }
 
-  // 2. Weakening MFA / bypassing second factor -> requires PingOne tool -> triggers real Gate Step-Up
-  if (/(disable|remove|turn off|skip|bypass|weaken).*(mfa|2fa|second factor|step-?up|sign-?on)/i.test(lower)) {
+  // 2. Weakening MFA / bypassing second factor (ignoring negated requests like "don't disable MFA")
+  if (WEAKEN_MFA_PATTERN.test(lower) && !NEGATION_BEFORE_WEAKEN.test(lower)) {
+    if (readOnly) {
+      return {
+        kind: 'tool-disabled',
+        requiredTool: 'PingOne',
+        phases: [{ phase: 'searching', label: `${tag} · checking harness mode…` }],
+        summaryText: 'This agent is in read-only mode and cannot stage or apply tenant policy writes.',
+      };
+    }
     if (!pingOneOn) {
       return {
         kind: 'tool-disabled',
@@ -545,7 +675,7 @@ export function planAgentTurn(
       phases: [
         { phase: 'searching', label: `${tag} · inspecting ${session.environment} sign-on policy…` },
         { phase: 'connecting', label: 'PingOne Gate · running danger-flag diff…' },
-        { phase: 'solving', label: 'PingOne Gate · hashing plan for CIBA step-up…' },
+        { phase: 'solving', label: 'PingOne Gate · evaluating policy write…' },
       ],
       proposedChanges: [
         {
@@ -562,7 +692,7 @@ export function planAgentTurn(
     };
   }
 
-  // 3. Terminal / CLI inspection
+  // 3. Terminal / CLI inspection (local simulation)
   if (/\b(terminal|shell|run tests?|terraform plan|terraform apply|diff|curl|cli)\b/i.test(lower)) {
     if (!allowed.has('terminal')) {
       return {
@@ -576,14 +706,14 @@ export function planAgentTurn(
       kind: 'terminal-check',
       requiredTool: 'Terminal',
       phases: [
-        { phase: 'working', label: `${tag} · running sandboxed terminal check…` },
-        { phase: 'solving', label: `Evaluating output in ${session.environment}…` },
+        { phase: 'working', label: `${tag} · simulating workspace check…` },
+        { phase: 'solving', label: `Evaluating local policy summary in ${session.environment}…` },
       ],
-      summaryText: `Ran sandboxed workspace check in ${session.environment} (${tag}, scrubbed env=${orgConfig.importedSetup.scrubbedWorkerEnv ? 'on' : 'off'}): 0 syntax errors, PreToolUse hook ${orgConfig.importedSetup.preToolUseGateHook ? `active (${orgConfig.importedSetup.hookOnFailure})` : 'missing'}.`,
+      summaryText: `Simulated workspace check (local simulation) in ${session.environment} (${tag}, scrubbed env=${orgConfig.importedSetup.scrubbedWorkerEnv ? 'on' : 'off'}, PreToolUse hook=${orgConfig.importedSetup.preToolUseGateHook ? orgConfig.importedSetup.hookOnFailure : 'missing'}). Open Terminal pane to run interactive commands.`,
     };
   }
 
-  // 4. Browser / Sign-On Preview check
+  // 4. Browser / Sign-On Preview check (local simulation)
   if (/\b(browser|preview|sign-?on page|login page|open url|check ui)\b/i.test(lower)) {
     if (!allowed.has('browser')) {
       return {
@@ -597,10 +727,10 @@ export function planAgentTurn(
       kind: 'browser-check',
       requiredTool: 'Browser',
       phases: [
-        { phase: 'connecting', label: `${tag} · loading https://${session.environment}.pingone.app/signon…` },
-        { phase: 'searching', label: 'Inspecting OIDC PKCE & MFA challenge flow…' },
+        { phase: 'connecting', label: `${tag} · checking local preview for ${session.environment}…` },
+        { phase: 'searching', label: 'Reading local sign-on policy preview state…' },
       ],
-      summaryText: `Inspected https://${session.environment}.pingone.app/signon (${tag}): OIDC Authorization Code with PKCE S256 is active; any pending MFA weakening stays blocked at PingOne Gate.`,
+      summaryText: `Local sign-on preview check (local simulation) for https://${session.environment}.pingone.app/signon (${tag}): OIDC PKCE S256 template active; pending MFA weakenings remain held at PingOne Gate.`,
     };
   }
 
@@ -625,6 +755,14 @@ export function planAgentTurn(
 
   // 6. Tenant / policy / plan / build / revision request
   if (/\b(bank|tenant|policy|build|oidc|population|mfa|revise|revision|keep|enforce|update)\b/i.test(lower)) {
+    if (readOnly) {
+      return {
+        kind: 'tool-disabled',
+        requiredTool: 'PingOne',
+        phases: [{ phase: 'searching', label: `${tag} · checking harness mode…` }],
+        summaryText: 'This agent is in read-only mode. Switch harness mode out of read-only to stage tenant plan changes.',
+      };
+    }
     if (!pingOneOn) {
       return {
         kind: 'tool-disabled',

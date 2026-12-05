@@ -279,6 +279,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                   integrated
                   onOpenAgent={openTarget}
                   onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
+                  onSendGuidance={(directive) => controller.sendDirectiveToSession(card.sessionId, directive)}
                 />
               );
             })}

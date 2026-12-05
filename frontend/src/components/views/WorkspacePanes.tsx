@@ -2,7 +2,14 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { sessionDisplayTitle } from '../../lib/agentAvatars';
-import { buildDynamicPolicyDiff, getEffortProfile, getModelProfile } from '../../lib/runtimeEngine';
+import {
+  buildDynamicPolicyDiff,
+  getEffortProfile,
+  getLatestSessionStepUp,
+  getModelProfile,
+  isStepUpBlockedOrExpired,
+  isStepUpPending,
+} from '../../lib/runtimeEngine';
 import type { StepUpCard } from '../../types/cockpit';
 
 export type WorkspaceTabKind = 'agent' | 'terminal' | 'diff' | 'browser';
@@ -436,14 +443,12 @@ export function SignOnPreviewPane() {
     );
   }
 
-  const latestStepUp = session
-    ? vm.state.cards.find((c): c is StepUpCard => c.kind === 'step-up' && c.sessionId === session.id)
-    : undefined;
+  const latestStepUp = getLatestSessionStepUp(session, vm.state.cards);
   const mfaBadge = !latestStepUp
     ? { text: 'MFA enforced', tone: 'ok' }
-    : latestStepUp.status === 'pending' && latestStepUp.dangerFlags.includes('weaker-sign-on-rule')
+    : isStepUpPending(latestStepUp) && latestStepUp.dangerFlags.includes('weaker-sign-on-rule')
       ? { text: 'MFA rule held at Gate', tone: 'warn' }
-      : latestStepUp.status === 'denied' || latestStepUp.status === 'expired'
+      : isStepUpBlockedOrExpired(latestStepUp)
         ? { text: 'MFA protected · write blocked', tone: 'ok' }
         : latestStepUp.dangerFlags.includes('weaker-sign-on-rule')
           ? { text: `MFA relaxed (${latestStepUp.bindingCode})`, tone: 'warn' }

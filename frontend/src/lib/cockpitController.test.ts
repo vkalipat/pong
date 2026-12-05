@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCockpitController } from './cockpitController';
+import { computePlanSha256 } from './gateEngine';
 
 describe('CockpitController', () => {
   it('hydrates demo fixtures with a pending step-up card, ask cards, and verified trail', async () => {
@@ -170,17 +171,36 @@ describe('CockpitController', () => {
     const updatedStepUp = ctrl.getSnapshot().state.cards.find((c) => c.id === stepUp.id);
     expect(updatedStepUp?.kind === 'step-up' && updatedStepUp.dangerFlags).toEqual([]);
     expect(updatedStepUp?.kind === 'step-up' && updatedStepUp.operatorNote).toBe('Keep MFA enforced on anonymous networks');
+    const expectedScopedHash = await computePlanSha256(
+      stepUp.changes.filter((c) => c.id !== flagged.id),
+      stepUp.environment,
+    );
+    expect(updatedStepUp?.kind === 'step-up' && updatedStepUp.planSha256).toBe(expectedScopedHash);
+    expect(ctrl.getSnapshot().state.trail.at(-1)?.planSha256).toBe(expectedScopedHash);
     expect(ctrl.getSnapshot().telemetry.trailVerification.valid).toBe(true);
 
-    // Ask card with custom note records responseNote and starts an active run
+    // Replay denial on an already-applied card must NOT overwrite status or readbackSummary
+    const originalReadback = updatedStepUp?.kind === 'step-up' ? updatedStepUp.readbackSummary : undefined;
+    const replayDeny = await ctrl.denyStepUpCard(stepUp.id, 'late deny');
+    expect(replayDeny).toBe(false);
+    const afterReplayDeny = ctrl.getSnapshot().state.cards.find((c) => c.id === stepUp.id);
+    expect(afterReplayDeny?.status).toBe('applied');
+    expect(afterReplayDeny?.kind === 'step-up' && afterReplayDeny.readbackSummary).toBe(originalReadback);
+
+    // requestCardRevision refuses already-resolved step-up cards and ask cards without false denials
+    const trailLenBefore = ctrl.getSnapshot().state.trail.length;
+    expect(await ctrl.requestCardRevision(stepUp.id, 'too late')).toBe(false);
+
+    // Ask card with custom note records responseNote without auto-retriggering prompt classifier
     const ask = ctrl.getSnapshot().state.cards.find((c) => c.kind === 'ask' && c.status === 'pending');
     expect(ask?.kind).toBe('ask');
     if (ask && ask.kind === 'ask') {
+      expect(await ctrl.requestCardRevision(ask.id, 'cannot revise ask via step-up path')).toBe(false);
+      expect(ctrl.getSnapshot().state.trail.length).toBe(trailLenBefore);
       const answered = await ctrl.answerAsk(ask.id, ask.options[0]!.id, 'Include hardware key fallback');
       expect(answered).toBe(true);
       const savedAsk = ctrl.getSnapshot().state.cards.find((c) => c.id === ask.id);
       expect(savedAsk?.kind === 'ask' && savedAsk.responseNote).toBe('Include hardware key fallback');
-      expect(ctrl.getSnapshot().telemetry.activeRuns[ask.sessionId]).toBeDefined();
     }
 
     // Disabling terminal tool enforces refusal when a terminal directive runs
@@ -195,6 +215,60 @@ describe('CockpitController', () => {
     const lastMsg = ctrl.getSnapshot().activeSession!.messages.at(-1);
     expect(lastMsg?.author).toBe('Tool Policy');
     expect(lastMsg?.text).toMatch(/Terminal tool is disabled/i);
+
+    // Seeded captain lacks apply_tenant_description: MFA weakening reports honest Gate refusal, never "held"
+    ctrl.sendDirectiveToSession(activeId, 'disable mfa for all users');
+    await new Promise((r) => setTimeout(r, 680));
+    const refusalMsg = ctrl.getSnapshot().activeSession!.messages.at(-1);
+    expect(refusalMsg?.author).toBe('PingOne Gate');
+    expect(refusalMsg?.text).toMatch(/Refused \(denied-out-of-scope\)/i);
+    expect(ctrl.getSnapshot().state.trail.at(-1)?.summary).toMatch(/Gate refused MFA policy change/i);
+
+    // dispose() clears running state and prevents stranded runs
+    ctrl.sendDirectiveToSession(activeId, 'hello status check');
+    expect(ctrl.getSnapshot().telemetry.activeRuns[activeId]).toBeDefined();
+    ctrl.dispose();
+    expect(ctrl.getSnapshot().telemetry.activeRuns[activeId]).toBeUndefined();
+    expect(ctrl.getSnapshot().activeSession!.status).not.toBe('running');
+  });
+
+  it('re-checks tool revocation mid-turn, keeps compaction across prompts, and avoids Ask card ID collisions', async () => {
+    const fixedNow = Date.parse('2026-12-10T17:05:00.000Z');
+    const ctrl = createCockpitController({ nowMs: () => fixedNow });
+    await ctrl.init();
+
+    // Compaction baseline persists across a new prompt
+    const freed = ctrl.compactContext();
+    expect(freed).toBeGreaterThan(25_000);
+    const activeId = ctrl.getSnapshot().activeSession!.id;
+    ctrl.updateSessionModel(activeId, 'claude-haiku-5-5');
+    const cachedAfterCompact = ctrl.getSnapshot().telemetry.contextSlices.find((s) => s.id === 'cached')!.tokens;
+    ctrl.sendDirectiveToSession(activeId, 'quick hello');
+    const cachedAfterPrompt = ctrl.getSnapshot().telemetry.contextSlices.find((s) => s.id === 'cached')!.tokens;
+    expect(cachedAfterPrompt - cachedAfterCompact).toBeLessThan(5_000);
+
+    // Two concurrent sessions running tenant-plan on the same fixed timestamp get unique Ask card IDs
+    const sessions = ctrl.getSnapshot().state.sessions;
+    const s1 = sessions[0]!;
+    const s2 = sessions[1]!;
+    ctrl.updateSessionModel(s1.id, 'claude-haiku-5-5');
+    ctrl.updateSessionModel(s2.id, 'claude-haiku-5-5');
+    ctrl.updateSessionThinking(s1.id, 'medium');
+    ctrl.updateSessionThinking(s2.id, 'medium');
+    ctrl.sendDirectiveToSession(s1.id, 'build retail bank tenant policy');
+    ctrl.sendDirectiveToSession(s2.id, 'build retail bank tenant policy');
+    await new Promise((r) => setTimeout(r, 480));
+    const generatedAsks = ctrl.getSnapshot().state.cards.filter((c) => c.kind === 'ask' && c.id.startsWith('ask-plan-'));
+    expect(generatedAsks).toHaveLength(2);
+    expect(new Set(generatedAsks.map((c) => c.id)).size).toBe(2);
+
+    // Revoking PingOne mid-turn refuses execution cleanly
+    ctrl.sendDirectiveToSession(s1.id, 'build updated oidc policy');
+    ctrl.toggleSessionTool(s1.id, 'pingone');
+    await new Promise((r) => setTimeout(r, 480));
+    const revokedMsg = ctrl.getSnapshot().state.sessions.find((s) => s.id === s1.id)!.messages.at(-1);
+    expect(revokedMsg?.author).toBe('Tool Policy');
+    expect(revokedMsg?.text).toMatch(/PingOne Gate tool was disabled/i);
     ctrl.dispose();
   });
 });

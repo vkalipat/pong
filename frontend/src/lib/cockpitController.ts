@@ -40,6 +40,7 @@ import {
 } from './demoFixtures';
 import {
   approveAndApplyStepUp,
+  computePlanSha256,
   DEMO_WORKER_TOOLS,
   denyStepUp,
   evaluateToolCall,
@@ -51,6 +52,7 @@ import {
   buildSessionCheckSpecs,
   computeSessionContext,
   getModelProfile,
+  isStepUpPending,
   planAgentTurn,
   type ActiveAgentRun,
   type LiveCheckTrack,
@@ -76,6 +78,7 @@ export interface ContextSlice {
   readonly tokens: number;
   readonly color: string;
   readonly reclaimable?: boolean;
+  readonly reclaimableTokens?: number;
   readonly detail: string;
 }
 
@@ -187,7 +190,7 @@ export class CockpitController {
   private snapshot: CockpitViewModel;
   private cleanTrailBackup: readonly TrailEntry[] | null = null;
   private trailQueue: Promise<unknown> = Promise.resolve();
-  private readonly compactedSessions = new Set<string>();
+  private readonly compactedAtMsgCount = new Map<string, number>();
   private readonly runTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
   private readonly runGen = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
@@ -219,10 +222,20 @@ export class CockpitController {
   }
 
   dispose(): void {
-    for (const timers of this.runTimers.values()) {
+    for (const [sessionId, timers] of this.runTimers.entries()) {
       for (const t of timers) clearTimeout(t);
+      this.runGen.set(sessionId, (this.runGen.get(sessionId) ?? 0) + 1);
     }
     this.runTimers.clear();
+    for (const s of this.store.getState().sessions) {
+      this.runGen.set(s.id, (this.runGen.get(s.id) ?? 0) + 1);
+      if (s.status === 'running') {
+        this.syncSessionStatusAfterCardResolution(s.id, 'idle');
+      }
+    }
+    if (Object.keys(this.telemetry.activeRuns).length > 0) {
+      this.setTelemetry({ activeRuns: {} });
+    }
   }
 
   getSnapshot = (): CockpitViewModel => this.snapshot;
@@ -480,9 +493,13 @@ export class CockpitController {
     });
 
     const applied = outcome.decision === 'step-up-approved';
+    const appliedPlanSha256 = applied && excludedChanges.length > 0
+      ? await computePlanSha256(keptChanges, card.environment)
+      : card.planSha256;
     const nextCard: StepUpCard = applied
       ? {
           ...outcome.card,
+          planSha256: appliedPlanSha256,
           changes: keptChanges,
           dangerFlags: keptChanges.flatMap((c) => (c.dangerFlag ? [c.dangerFlag] : [])),
           ...(excludedChanges.length > 0 ? { excludedChangeIds: excludedChanges.map((c) => c.id) } : {}),
@@ -512,9 +529,9 @@ export class CockpitController {
         owner: card.ownerEmail,
         tool: 'apply_tenant_description',
         summary: applied
-          ? `${excludedChanges.length > 0 ? 'Scoped step-up approval' : 'Step-up approval'} (${card.bindingCode}) for ${card.environment}${excludedChanges.length > 0 ? ` · excluded ${excludedChanges.map((c) => c.resource).join(', ')}` : ''}${note ? ` · "${note}"` : ''}`
+          ? `${excludedChanges.length > 0 ? 'Scoped step-up approval' : 'Step-up approval'} (${card.bindingCode}) for ${card.environment}${excludedChanges.length > 0 ? ` · excluded ${excludedChanges.map((c) => c.id).join(', ')} (original ${card.planSha256.slice(0, 12)})` : ''}${note ? ` · "${note}"` : ''}`
           : `Step-up approval refused (${outcome.decision}): ${outcome.reason}`,
-        planSha256: card.planSha256,
+        planSha256: appliedPlanSha256,
         decision: outcome.decision,
         cibaRequestId: card.cibaRequestId,
         pingOneTokenFingerprint: outcome.card.pingOneTokenFingerprint,
@@ -543,23 +560,27 @@ export class CockpitController {
     const cleanNote = note?.trim();
     const now = this.nowMs();
     const outcome = denyStepUp(card, now);
-    const nextCard: StepUpCard = {
-      ...outcome.card,
-      readbackSummary: cleanNote
-        ? `Zero writes applied; Gate blocked deploy. Reason: "${cleanNote}"`
-        : 'Zero writes applied; Gate blocked deploy.',
-      ...(cleanNote ? { operatorNote: cleanNote } : {}),
-    };
-    this.store.updateDecisionCard(cardId, () => nextCard);
-    this.syncSessionStatusAfterCardResolution(card.sessionId, 'blocked');
-    if (cleanNote) {
-      this.store.appendMessage(card.sessionId, {
-        id: `msg-gate-deny-${now}`,
-        role: 'gate',
-        author: 'PingOne Gate',
-        text: `Denied step-up ${card.bindingCode}: "${cleanNote}". Zero writes applied to ${card.environment}.`,
-        timestamp: new Date(now).toISOString(),
-      });
+    const denied = outcome.decision === 'step-up-denied';
+
+    if (denied) {
+      const nextCard: StepUpCard = {
+        ...outcome.card,
+        readbackSummary: cleanNote
+          ? `Zero writes applied; Gate blocked deploy. Reason: "${cleanNote}"`
+          : 'Zero writes applied; Gate blocked deploy.',
+        ...(cleanNote ? { operatorNote: cleanNote } : {}),
+      };
+      this.store.updateDecisionCard(cardId, () => nextCard);
+      this.syncSessionStatusAfterCardResolution(card.sessionId, 'blocked');
+      if (cleanNote) {
+        this.store.appendMessage(card.sessionId, {
+          id: `msg-gate-deny-${now}`,
+          role: 'gate',
+          author: 'PingOne Gate',
+          text: `Denied step-up ${card.bindingCode}: "${cleanNote}". Zero writes applied to ${card.environment}.`,
+          timestamp: new Date(now).toISOString(),
+        });
+      }
     }
 
     const verification = await this.enqueueTrailAppend([
@@ -570,54 +591,49 @@ export class CockpitController {
         crewName: card.crewName,
         owner: card.ownerEmail,
         tool: 'apply_tenant_description',
-        summary: `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}${cleanNote ? ` · "${cleanNote}"` : ''}`,
+        summary: denied
+          ? `Step-up denied by owner (${card.bindingCode}); zero writes to ${card.environment}${cleanNote ? ` · "${cleanNote}"` : ''}`
+          : `Step-up denial refused (${outcome.decision}): ${outcome.reason}`,
         planSha256: card.planSha256,
         decision: outcome.decision,
         cibaRequestId: card.cibaRequestId,
-        readbackSummary: nextCard.readbackSummary,
+        readbackSummary: denied
+          ? (cleanNote ? `Zero writes applied; Gate blocked deploy. Reason: "${cleanNote}"` : 'Zero writes applied; Gate blocked deploy.')
+          : card.readbackSummary,
       },
     ]);
 
     this.setTelemetry({
       trailVerification: verification,
       trailTampered: this.cleanTrailBackup !== null,
-      repairBanner: undefined,
-      tracks: this.telemetry.tracks.map((t) =>
-        t.id === 'trk-ciba' ? { ...t, pct: 100, tone: 'red', statusLabel: 'Denied' } : t,
-      ),
-      lastNotice: `Denied ${card.bindingCode} · Gate blocked write to ${card.environment}`,
+      repairBanner: denied ? undefined : this.telemetry.repairBanner,
+      tracks: denied
+        ? this.telemetry.tracks.map((t) =>
+            t.id === 'trk-ciba' ? { ...t, pct: 100, tone: 'red', statusLabel: 'Denied' } : t,
+          )
+        : this.telemetry.tracks,
+      lastNotice: denied
+        ? `Denied ${card.bindingCode} · Gate blocked write to ${card.environment}`
+        : outcome.reason,
     });
-    return outcome.decision === 'step-up-denied';
+    return denied;
   }
 
   async requestCardRevision(cardId: string, directive: string): Promise<boolean> {
     const clean = directive.trim();
     const card = this.store.getState().cards.find((c) => c.id === cardId);
-    if (!card || !clean) return false;
-
     const now = this.nowMs();
-    const summary =
-      card.kind === 'step-up'
-        ? `Revision requested for step-up ${card.bindingCode}: "${clean}"`
-        : `Revision note on "${card.title}": "${clean}"`;
+    if (!card || !clean || card.kind !== 'step-up' || !isStepUpPending(card, now)) return false;
 
-    if (card.kind === 'step-up' && card.status === 'pending') {
-      const outcome = denyStepUp(card, now);
-      this.store.updateDecisionCard(cardId, () => ({
-        ...outcome.card,
-        operatorNote: clean,
-        readbackSummary: `Held for revision: "${clean}"`,
-      }));
-    } else if (card.kind === 'ask' && card.status === 'pending') {
-      const reviseOpt =
-        card.options.find((o) => /revise|edit/i.test(o.id) || /revise|edit/i.test(o.label)) ?? card.options[0];
-      if (reviseOpt) {
-        const res = answerAskCard(card, reviseOpt.id, new Date(now).toISOString());
-        if (res.ok) {
-          this.store.updateDecisionCard(cardId, () => ({ ...res.card, responseNote: clean }));
-        }
-      }
-    }
+    const outcome = denyStepUp(card, now);
+    if (outcome.decision !== 'step-up-denied') return false;
+
+    const summary = `Revision requested for step-up ${card.bindingCode}: "${clean}"`;
+    this.store.updateDecisionCard(cardId, () => ({
+      ...outcome.card,
+      operatorNote: clean,
+      readbackSummary: `Held for revision: "${clean}"`,
+    }));
 
     const verification = await this.enqueueTrailAppend([
       {
@@ -626,14 +642,17 @@ export class CockpitController {
         crewId: card.crewId,
         crewName: card.crewName,
         owner: this.store.getState().orgConfig.userEmail,
-        tool: card.kind === 'step-up' ? 'apply_tenant_description' : 'ask_human',
+        tool: 'apply_tenant_description',
         summary,
-        decision: card.kind === 'step-up' ? 'step-up-denied' : 'ask-card',
+        planSha256: card.planSha256,
+        decision: 'step-up-denied',
+        cibaRequestId: card.cibaRequestId,
       },
     ]);
     this.setTelemetry({
       trailVerification: verification,
       trailTampered: this.cleanTrailBackup !== null,
+      repairBanner: undefined,
       lastNotice: summary,
     });
     this.executePromptForSession(card.sessionId, `Revise plan: ${clean}`);
@@ -654,6 +673,67 @@ export class CockpitController {
     this.syncSessionStatusAfterCardResolution(card.sessionId, 'idle');
 
     const chosen = card.options.find((o) => o.id === optionId)?.label ?? optionId;
+    const isStagedPlanProceed = card.id.startsWith('ask-plan-') && optionId === 'proceed';
+
+    if (isStagedPlanProceed) {
+      const state = this.store.getState();
+      const targetSession = state.sessions.find((s) => s.id === card.sessionId);
+      if (targetSession) {
+        const iso = new Date(now).toISOString();
+        const livePingOneOn =
+          targetSession.allowedTools.includes('pingone') &&
+          targetSession.enabledMcpServers.includes('mcp-pong-gate');
+        const effectiveTools =
+          targetSession.harnessMode === 'read-only' || !livePingOneOn ? [] : targetSession.allowedTools;
+        const gateOut = await evaluateToolCall(
+          {
+            sessionId: targetSession.id,
+            crewId: targetSession.crewId,
+            crewName: targetSession.crewName,
+            ownerEmail: state.orgConfig.userEmail,
+            tool: 'apply_tenant_description',
+            kind: 'tenant-write',
+            environment: targetSession.environment,
+            allowedEnvironment: targetSession.environment,
+            allowedTools: effectiveTools,
+            summary: card.prompt,
+            changes: [
+              {
+                id: `chg-plan-${targetSession.id}-${now}`,
+                resource: `${targetSession.environment}-policy`,
+                resourceType: 'pingone_application',
+                action: 'update',
+                summary: `${card.prompt.slice(0, 80)}${cleanNote ? ` (${cleanNote})` : ''}`,
+              },
+            ],
+          },
+          now,
+        );
+        if (gateOut.card) {
+          this.store.addDecisionCard(gateOut.card);
+        }
+        this.store.appendMessage(targetSession.id, {
+          id: `msg-plan-stage-${now}`,
+          role: gateOut.card ? 'assistant' : 'gate',
+          author: gateOut.card ? (targetSession.displayTitle ?? targetSession.name) : 'PingOne Gate',
+          text: gateOut.card
+            ? `Staged scoped plan (${gateOut.card.bindingCode}) for PingOne Gate step-up approval${cleanNote ? ` with note "${cleanNote}"` : ''}.`
+            : `Refused (${gateOut.decision}): ${gateOut.reason}`,
+          timestamp: iso,
+          stepUpCardId: gateOut.card?.id,
+        });
+        this.syncSessionStatusAfterCardResolution(targetSession.id, gateOut.card ? 'waiting-step-up' : 'blocked');
+      }
+    } else if (cleanNote) {
+      this.store.appendMessage(card.sessionId, {
+        id: `msg-ask-note-${now}`,
+        role: 'user',
+        author: this.store.getState().orgConfig.userDisplayName,
+        text: `[${card.title} · ${chosen}] ${cleanNote}`,
+        timestamp: new Date(now).toISOString(),
+      });
+    }
+
     const verification = await this.enqueueTrailAppend([
       {
         id: `trail-ask-${cardId}-${now}`,
@@ -663,7 +743,7 @@ export class CockpitController {
         owner: this.store.getState().orgConfig.userEmail,
         tool: 'ask_human',
         summary: cleanNote
-          ? `Selected "${chosen}" on "${card.title}" with directive: "${cleanNote}"`
+          ? `Selected "${chosen}" on "${card.title}" with note: "${cleanNote}"`
           : `Clicked "${chosen}" on card "${card.title}"`,
         decision: 'ask-card',
       },
@@ -673,10 +753,6 @@ export class CockpitController {
       trailTampered: this.cleanTrailBackup !== null,
       lastNotice: cleanNote ? `Recorded "${chosen}" with note for ${card.title}` : `Recorded "${chosen}" for ${card.title}`,
     });
-
-    if (cleanNote) {
-      this.executePromptForSession(card.sessionId, `${chosen}: ${cleanNote}`);
-    }
     return true;
   }
 
@@ -833,10 +909,13 @@ export class CockpitController {
   }
 
   private syncSessionStatusAfterCardResolution(sessionId: string, fallback: AgentSession['status']): void {
-    const remaining = this.store.getState().cards.filter((c) => c.sessionId === sessionId && c.status === 'pending');
-    const nextStatus: AgentSession['status'] = remaining.some((c) => c.kind === 'step-up')
+    const now = this.nowMs();
+    const cards = this.store.getState().cards.filter((c) => c.sessionId === sessionId);
+    const hasPendingStepUp = cards.some((c) => c.kind === 'step-up' && isStepUpPending(c, now));
+    const hasPendingAsk = cards.some((c) => c.kind === 'ask' && c.status === 'pending');
+    const nextStatus: AgentSession['status'] = hasPendingStepUp
       ? 'waiting-step-up'
-      : remaining.some((c) => c.kind === 'ask')
+      : hasPendingAsk
         ? 'waiting-human'
         : fallback;
     this.store.updateSessionStatus(sessionId, nextStatus);
@@ -861,7 +940,6 @@ export class CockpitController {
     if (canTypedTextAnswerCard()) return;
 
     this.clearSessionTimers(sessionId);
-    this.compactedSessions.delete(sessionId);
     const gen = (this.runGen.get(sessionId) ?? 0) + 1;
     this.runGen.set(sessionId, gen);
 
@@ -928,7 +1006,39 @@ export class CockpitController {
     }
     const now = this.nowMs();
     const iso = new Date(now).toISOString();
-    const replyId = `msg-agent-${now}-${gen}`;
+    const replyId = `msg-agent-${session.id}-${now}-${gen}`;
+
+    // Re-check live session harness mode & tool allowlist at execution time (may have changed mid-turn)
+    const liveAllowed = new Set(session.allowedTools);
+    const livePingOneOn = liveAllowed.has('pingone') && session.enabledMcpServers.includes('mcp-pong-gate');
+    const liveReadOnly = session.harnessMode === 'read-only';
+
+    const toolRevokedReason =
+      (plan.kind === 'weaken-mfa' || plan.kind === 'tenant-plan') && liveReadOnly
+        ? 'Refused: this agent is in read-only mode and cannot stage tenant writes.'
+        : (plan.kind === 'weaken-mfa' || plan.kind === 'tenant-plan') && !livePingOneOn
+          ? 'Refused: PingOne Gate tool was disabled before execution completed.'
+          : plan.kind === 'terminal-check' && !liveAllowed.has('terminal')
+            ? 'Refused: Terminal tool was disabled before execution completed.'
+            : plan.kind === 'browser-check' && !liveAllowed.has('browser')
+              ? 'Refused: Browser tool was disabled before execution completed.'
+              : plan.kind === 'slack-check' && !liveAllowed.has('slack')
+                ? 'Refused: Slack tool was disabled before execution completed.'
+                : null;
+
+    if (toolRevokedReason) {
+      this.store.appendMessage(session.id, {
+        id: replyId,
+        role: 'gate',
+        author: 'Tool Policy',
+        text: toolRevokedReason,
+        timestamp: iso,
+      });
+      this.syncSessionStatusAfterCardResolution(session.id, 'blocked');
+      this.setActiveRun(session.id, null);
+      this.setTelemetry({ lastNotice: toolRevokedReason });
+      return;
+    }
 
     if (plan.kind === 'out-of-scope') {
       const gateOut = await evaluateToolCall(
@@ -946,6 +1056,7 @@ export class CockpitController {
         },
         now,
       );
+      if (this.runGen.get(sessionId) !== gen) return;
       this.store.appendMessage(session.id, {
         id: replyId,
         role: 'gate',
@@ -953,10 +1064,11 @@ export class CockpitController {
         text: `Refused (${gateOut.decision}): ${gateOut.reason}`,
         timestamp: iso,
       });
-      this.store.updateSessionStatus(session.id, 'blocked');
+      this.syncSessionStatusAfterCardResolution(session.id, 'blocked');
+      this.setActiveRun(session.id, null);
       const verification = await this.enqueueTrailAppend([
         {
-          id: `trail-oos-${now}-${gen}`,
+          id: `trail-oos-${session.id}-${now}-${gen}`,
           timestamp: iso,
           crewId: session.crewId,
           crewName: session.crewName,
@@ -966,7 +1078,7 @@ export class CockpitController {
           decision: gateOut.decision,
         },
       ]);
-      this.setActiveRun(session.id, null);
+      if (this.runGen.get(sessionId) !== gen) return;
       this.setTelemetry({
         trailVerification: verification,
         lastNotice: `Gate refused out-of-scope target (${plan.targetEnv ?? 'prod'})`,
@@ -992,45 +1104,52 @@ export class CockpitController {
         },
         now,
       );
-      if (gateOut.card) {
+      if (this.runGen.get(sessionId) !== gen) return;
+
+      const held = gateOut.decision === 'step-up-held' && Boolean(gateOut.card);
+      if (held && gateOut.card) {
         this.store.addDecisionCard(gateOut.card);
       }
       this.store.appendMessage(session.id, {
         id: replyId,
-        role: 'assistant',
-        author: session.displayTitle ?? session.name,
-        text: plan.summaryText,
+        role: held ? 'assistant' : 'gate',
+        author: held ? (session.displayTitle ?? session.name) : 'PingOne Gate',
+        text: held ? plan.summaryText : `Refused (${gateOut.decision}): ${gateOut.reason}`,
         timestamp: iso,
-        stepUpCardId: gateOut.card?.id,
+        stepUpCardId: held ? gateOut.card?.id : undefined,
       });
-      this.store.updateSessionStatus(session.id, gateOut.card ? 'waiting-step-up' : 'blocked');
+      this.syncSessionStatusAfterCardResolution(session.id, held ? 'waiting-step-up' : 'blocked');
+      this.setActiveRun(session.id, null);
+
       const verification = await this.enqueueTrailAppend([
         {
-          id: `trail-prompt-stepup-${now}-${gen}`,
+          id: `trail-prompt-stepup-${session.id}-${now}-${gen}`,
           timestamp: iso,
           crewId: session.crewId,
           crewName: session.crewName,
           owner: state.orgConfig.userEmail,
           tool: 'apply_tenant_description',
-          summary: `Held MFA policy change for ${session.environment} at PingOne Gate`,
-          planSha256: gateOut.card?.planSha256,
+          summary: held
+            ? `Held MFA policy change for ${session.environment} at PingOne Gate`
+            : `Gate refused MFA policy change (${gateOut.decision}): ${gateOut.reason}`,
+          planSha256: held ? gateOut.card?.planSha256 : undefined,
           decision: gateOut.decision,
-          cibaRequestId: gateOut.card?.cibaRequestId,
+          cibaRequestId: held ? gateOut.card?.cibaRequestId : undefined,
         },
       ]);
-      this.setActiveRun(session.id, null);
+      if (this.runGen.get(sessionId) !== gen) return;
       this.setTelemetry({
         trailVerification: verification,
-        lastNotice: gateOut.card
+        lastNotice: held && gateOut.card
           ? `Step-up held (${gateOut.card.bindingCode}) · weaker sign-on rule flagged`
-          : gateOut.reason,
+          : `Gate refused (${gateOut.decision}): ${gateOut.reason}`,
       });
       return;
     }
 
     if (plan.kind === 'tenant-plan') {
       const replyRaw = `${plan.summaryText}\n\n<!-- yoji:ask ${JSON.stringify({
-        id: `ask-plan-${now}-${gen}`,
+        id: `ask-plan-${session.id}-${now}-${gen}`,
         title: `Confirm scoped plan for ${session.displayTitle ?? session.name}`,
         prompt: `Run "${trimmed.slice(0, 96)}" through PingOne Gate in ${session.environment}?`,
         options: [
@@ -1055,7 +1174,7 @@ export class CockpitController {
         parsedAskCardIds: parsed.cards.map((c) => c.id),
       });
       for (const card of parsed.cards) this.store.addDecisionCard(card);
-      this.store.updateSessionStatus(session.id, 'waiting-human');
+      this.syncSessionStatusAfterCardResolution(session.id, 'waiting-human');
       this.setActiveRun(session.id, null);
       this.setTelemetry({
         elapsedSec: Number((this.telemetry.elapsedSec + 0.6).toFixed(1)),
@@ -1077,16 +1196,17 @@ export class CockpitController {
     if (plan.kind === 'terminal-check' || plan.kind === 'browser-check' || plan.kind === 'slack-check') {
       const verification = await this.enqueueTrailAppend([
         {
-          id: `trail-tool-${plan.kind}-${now}-${gen}`,
+          id: `trail-tool-${plan.kind}-${session.id}-${now}-${gen}`,
           timestamp: iso,
           crewId: session.crewId,
           crewName: session.crewName,
           owner: state.orgConfig.userEmail,
           tool: plan.requiredTool?.toLowerCase() ?? 'tool',
-          summary: plan.summaryText.slice(0, 120),
+          summary: `${plan.kind === 'slack-check' ? '' : '[sim] '}${plan.summaryText.slice(0, 114)}`,
           decision: 'allowed-read',
         },
       ]);
+      if (this.runGen.get(sessionId) !== gen) return;
       this.setTelemetry({
         trailVerification: verification,
         elapsedSec: Number((this.telemetry.elapsedSec + 0.4).toFixed(1)),
@@ -1102,15 +1222,23 @@ export class CockpitController {
     const state = this.store.getState();
     const active = getActiveSession(state);
     const key = active?.id ?? '__default__';
-    if (this.compactedSessions.has(key)) return 0;
+    const msgCount = active?.messages.length ?? 0;
+    const prevBaseline = this.compactedAtMsgCount.get(key);
 
-    const beforeCtx = computeSessionContext(active, state.orgConfig, state.cards, state.composer.attachments, false);
-    this.compactedSessions.add(key);
-    const afterCtx = computeSessionContext(active, state.orgConfig, state.cards, state.composer.attachments, true);
+    const beforeCtx = computeSessionContext(
+      active,
+      state.orgConfig,
+      state.cards,
+      state.composer.attachments,
+      prevBaseline !== undefined ? prevBaseline : false,
+    );
+    this.compactedAtMsgCount.set(key, msgCount);
+    const afterCtx = computeSessionContext(active, state.orgConfig, state.cards, state.composer.attachments, msgCount);
     const beforeTotal = beforeCtx.slices.reduce((sum, s) => sum + s.tokens, 0);
     const afterTotal = afterCtx.slices.reduce((sum, s) => sum + s.tokens, 0);
     const freed = Math.max(0, beforeTotal - afterTotal);
 
+    if (freed === 0) return 0;
     this.setTelemetry({
       lastNotice: `Compacted ${(freed / 1000).toFixed(1)}K reclaimable context tokens without dropping active cards.`,
     });
@@ -1119,7 +1247,7 @@ export class CockpitController {
 
   rescanContext(): void {
     const active = getActiveSession(this.store.getState());
-    this.compactedSessions.delete(active?.id ?? '__default__');
+    this.compactedAtMsgCount.delete(active?.id ?? '__default__');
     this.setTelemetry({
       lastNotice: 'Rescanned session context across PingOne policy, active tool schemas, and reasoning reserve.',
     });
@@ -1186,15 +1314,18 @@ export class CockpitController {
   private buildViewModel(): CockpitViewModel {
     const state = this.store.getState();
     const activeSession = getActiveSession(state);
-    const compacted = this.compactedSessions.has(activeSession?.id ?? '__default__');
+    const key = activeSession?.id ?? '__default__';
+    const compactedBaseline = this.compactedAtMsgCount.get(key);
+    const now = this.nowMs();
     const ctx = computeSessionContext(
       activeSession,
       state.orgConfig,
       state.cards,
       state.composer.attachments,
-      compacted,
+      compactedBaseline !== undefined ? compactedBaseline : false,
     );
-    const sessionChecks = buildSessionCheckSpecs(activeSession, state.cards, state.orgConfig);
+    const sessionChecks = buildSessionCheckSpecs(activeSession, state.cards, state.orgConfig, now);
+    const reclaimable = ctx.slices.reduce((sum, s) => sum + (s.reclaimableTokens ?? 0), 0);
     return {
       state,
       telemetry: {
@@ -1202,7 +1333,7 @@ export class CockpitController {
         contextSlices: ctx.slices,
         softWindow: ctx.softWindow,
         contextMax: ctx.contextMax,
-        compacted,
+        compacted: compactedBaseline !== undefined && reclaimable === 0,
         sessionChecks,
       },
       activeSession,

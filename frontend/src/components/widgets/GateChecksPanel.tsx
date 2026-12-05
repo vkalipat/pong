@@ -4,7 +4,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
-import { getEffortProfile, getModelProfile, type LiveCheckTrack } from '../../lib/runtimeEngine';
+import {
+  getEffortProfile,
+  getLatestSessionStepUp,
+  getModelProfile,
+  isStepUpBlockedOrExpired,
+  type LiveCheckTrack,
+} from '../../lib/runtimeEngine';
+import { maxPendingStepUpExpiry, useLiveClock } from '../views/AgentChatView';
 
 const CURVE_SAMPLES = [
   0, 0, 0, 0, 0.02, 0.36, 0.44, 0.42, 0.34, 0.45, 0.5, 0.42, 0.52, 0.48, 0.78, 0.62,
@@ -15,8 +22,8 @@ const CURVE_SAMPLES = [
 
 const STEM_POSITIONS = [0.34, 0.42, 0.52];
 
-type OutcomeMode = 'clean' | 'held' | 'repaired' | 'blocked';
-type Phase = 'running' | 'held' | 'fixing' | 'rerunning' | 'passed' | 'blocked';
+type OutcomeMode = 'clean' | 'held' | 'repaired' | 'accepted-risk' | 'blocked';
+type Phase = 'running' | 'held' | 'fixing' | 'rerunning' | 'passed' | 'accepted-risk' | 'blocked';
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -113,6 +120,19 @@ function computeGraphFrame(ms: number, cfg: TimelineConfig): GraphFrame {
   if (cfg.mode === 'held') {
     return {
       phase: 'held',
+      run1Progress: 1,
+      run1WidthFrac: 1,
+      repairStartFrac: 1,
+      repairEndFrac: 1,
+      rerunProgress: 0,
+      rerunStemsShown: 0,
+      redStemsShown: Math.max(1, stemCount),
+    };
+  }
+
+  if (cfg.mode === 'accepted-risk') {
+    return {
+      phase: 'accepted-risk',
       run1Progress: 1,
       run1WidthFrac: 1,
       repairStartFrac: 1,
@@ -335,23 +355,25 @@ export function GateChecksPanel() {
   const modelProf = getModelProfile(activeSession?.model ?? vm.state.orgConfig.defaultModel);
   const effortProf = getEffortProfile(activeSession?.thinkingEffort ?? 'medium');
 
-  const sessionCards = useMemo(
-    () => vm.state.cards.filter((c) => c.sessionId === activeSessionId),
-    [vm.state.cards, activeSessionId],
+  const now = useLiveClock(maxPendingStepUpExpiry(vm.state.cards));
+  const latestStepUp = useMemo(
+    () => getLatestSessionStepUp(activeSession, vm.state.cards, now),
+    [activeSession, vm.state.cards, now],
   );
-  const isBlocked =
-    sessionCards.some((c) => c.kind === 'step-up' && (c.status === 'denied' || c.status === 'expired')) ||
-    vm.telemetry.tracks.some((t) => t.statusLabel === 'Denied' || t.statusLabel === 'Refused');
+  const isBlocked = latestStepUp ? isStepUpBlockedOrExpired(latestStepUp, now) : false;
   const totalFlags = tracks.reduce((sum, t) => sum + t.failIndices.length, 0);
   const totalRepaired = tracks.reduce((sum, t) => sum + t.repairedIndices.length, 0);
+  const totalAcceptedRisk = tracks.reduce((sum, t) => sum + t.acceptedRiskIndices.length, 0);
 
   const mode: OutcomeMode = isBlocked
     ? 'blocked'
     : totalFlags > 0
       ? 'held'
-      : totalRepaired > 0
-        ? 'repaired'
-        : 'clean';
+      : totalAcceptedRisk > 0
+        ? 'accepted-risk'
+        : totalRepaired > 0
+          ? 'repaired'
+          : 'clean';
 
   const run1Ms = Math.round(Math.max(1100, Math.min(3800, (40 / modelProf.checkThroughputPeak) * 2400)));
   const fixMs = 1500;
@@ -364,13 +386,18 @@ export function GateChecksPanel() {
   const cfg: TimelineConfig = useMemo(
     () => ({
       mode,
-      stemCount: mode === 'repaired' ? totalRepaired : totalFlags,
+      stemCount:
+        mode === 'repaired'
+          ? totalRepaired
+          : mode === 'accepted-risk'
+            ? totalAcceptedRisk
+            : totalFlags,
       run1Ms,
       fixMs,
       rerunMs,
       liveRunning: Boolean(activeRun),
     }),
-    [mode, totalRepaired, totalFlags, run1Ms, activeRun],
+    [mode, totalRepaired, totalAcceptedRisk, totalFlags, run1Ms, activeRun],
   );
 
   const configSignature = [
@@ -382,6 +409,7 @@ export function GateChecksPanel() {
     mode,
     totalFlags,
     totalRepaired,
+    totalAcceptedRisk,
     activeRun?.startedAt ?? 0,
   ].join('|');
 
@@ -459,20 +487,27 @@ export function GateChecksPanel() {
         : Math.max(0, Math.min(1, (phase1P - spec.startT) / Math.max(0.01, spec.endT - spec.startT)));
     const filledCount = Math.floor(localP * spec.count);
     const isRunningNow = phase === 'running' && localP > 0 && localP < 1;
-    const activeFlags = spec.failIndices.length > 0 ? spec.failIndices : spec.repairedIndices;
+    const activeFlags =
+      spec.failIndices.length > 0
+        ? spec.failIndices
+        : spec.acceptedRiskIndices.length > 0
+          ? spec.acceptedRiskIndices
+          : spec.repairedIndices;
     const hasRowIssue = activeFlags.length > 0;
 
     let rowFails = 0;
     const ticks = Array.from({ length: spec.count }, (_, idx) => {
       const failPos = spec.failIndices.indexOf(idx);
       const repPos = spec.repairedIndices.indexOf(idx);
+      const riskPos = spec.acceptedRiskIndices.indexOf(idx);
       const isPendingFail = failPos !== -1;
       const isRepairedFail = repPos !== -1;
+      const isAcceptedRisk = riskPos !== -1;
 
       if (phase === 'running') {
         if (idx < filledCount) {
           completedChecks += 1;
-          if (isPendingFail || isRepairedFail) {
+          if (isPendingFail || isRepairedFail || isAcceptedRisk) {
             failedChecks += 1;
             rowFails += 1;
             return { state: 'failed' as const, hadFail: false };
@@ -486,9 +521,9 @@ export function GateChecksPanel() {
         return { state: 'rest' as const, hadFail: false };
       }
 
-      if (phase === 'held' || phase === 'fixing' || phase === 'blocked') {
+      if (phase === 'held' || phase === 'accepted-risk' || phase === 'fixing' || phase === 'blocked') {
         completedChecks += 1;
-        if (isPendingFail || isRepairedFail) {
+        if (isPendingFail || isRepairedFail || isAcceptedRisk) {
           failedChecks += 1;
           rowFails += 1;
           return { state: 'failed' as const, hadFail: false };
@@ -498,7 +533,7 @@ export function GateChecksPanel() {
       }
 
       completedChecks += 1;
-      if (isPendingFail) {
+      if (isPendingFail || isAcceptedRisk) {
         failedChecks += 1;
         rowFails += 1;
         return { state: 'failed' as const, hadFail: false };
@@ -550,7 +585,9 @@ export function GateChecksPanel() {
           ? 'halted'
           : phase === 'held'
             ? 'awaiting gate'
-            : `peak ${modelProf.checkThroughputPeak}/s`;
+            : phase === 'accepted-risk'
+              ? 'risk accepted'
+              : `peak ${modelProf.checkThroughputPeak}/s`;
 
   const headingTitle = activeRun
     ? `Running · ${activeRun.toolName ?? 'Gate'}`
@@ -558,13 +595,15 @@ export function GateChecksPanel() {
       ? 'Blocked by Gate'
       : phase === 'held'
         ? `${failedChecks} ${failedChecks === 1 ? 'check' : 'checks'} held at Gate`
-        : phase === 'running'
-          ? 'Running gate checks'
-          : phase === 'fixing'
-            ? 'Applying approved plan'
-            : phase === 'rerunning'
-              ? `Verifying ${Math.max(1, failedChecks)} ${failedChecks === 1 ? 'check' : 'checks'}`
-              : 'All checks passed';
+        : phase === 'accepted-risk'
+          ? 'Approved · risk accepted'
+          : phase === 'running'
+            ? 'Running gate checks'
+            : phase === 'fixing'
+              ? 'Applying scoped plan'
+              : phase === 'rerunning'
+                ? `Verifying ${Math.max(1, failedChecks)} ${failedChecks === 1 ? 'check' : 'checks'}`
+                : 'All checks passed';
 
   const repairReading = phase === 'fixing' && elapsedMs < run1Ms + 650;
   const showRepairOverlay = gf.repairEndFrac - gf.repairStartFrac > 0.14;
@@ -586,7 +625,7 @@ export function GateChecksPanel() {
                 <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
             </span>
-          ) : phase === 'held' ? (
+          ) : phase === 'held' || phase === 'accepted-risk' ? (
             <span className="tv-held-badge" aria-hidden="true">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
                 <line x1="12" y1="7" x2="12" y2="13" />

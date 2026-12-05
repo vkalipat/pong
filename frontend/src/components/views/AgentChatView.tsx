@@ -217,6 +217,7 @@ export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
             card={card}
             busy={busy.has(card.id)}
             onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
+            onSendGuidance={(directive) => controller.sendDirectiveToSession(card.sessionId, directive)}
           />
         ),
       )}
@@ -290,6 +291,10 @@ export function StepUpApprovalCard({
   const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState('');
 
+  useEffect(() => {
+    setExcludedIds(new Set());
+  }, [card.id, card.status]);
+
   const remaining = Date.parse(card.expiresAt) - now;
   const pending = card.status === 'pending';
   const expired = pending && remaining <= 0;
@@ -301,11 +306,29 @@ export function StepUpApprovalCard({
       : ' is-stepup';
 
   const canSelectChanges = pending && !expired && card.changes.length > 1;
-  const keptCount = card.changes.filter((c) => !excludedIds.has(c.id)).length;
-  const activeDangerFlags = card.dangerFlags.filter((flag) => {
-    const ch = card.changes.find((c) => c.dangerFlag === flag);
-    return !ch || !excludedIds.has(ch.id);
-  });
+  const activeChanges = canSelectChanges
+    ? card.changes.filter((c) => !excludedIds.has(c.id))
+    : card.changes;
+  const keptCount = activeChanges.length;
+
+  // Derive warnings from ALL currently selected changes (so excluding one of two changes with the
+  // same dangerFlag never hides the warning for the remaining selected change).
+  const activeDangerCallouts: { readonly key: string; readonly label: string; readonly summary?: string }[] = [];
+  const seenKinds = new Set<DangerFlagKind>();
+  for (const ch of activeChanges) {
+    if (!ch.dangerFlag) continue;
+    seenKinds.add(ch.dangerFlag);
+    activeDangerCallouts.push({
+      key: `${ch.dangerFlag}-${ch.id}`,
+      label: DANGER_LABELS[ch.dangerFlag],
+      summary: ch.summary,
+    });
+  }
+  for (const flag of card.dangerFlags) {
+    if (!seenKinds.has(flag) && !card.changes.some((c) => c.dangerFlag === flag)) {
+      activeDangerCallouts.push({ key: flag, label: DANGER_LABELS[flag] });
+    }
+  }
 
   const toggleChange = (id: string) => {
     setExcludedIds((prev) => {
@@ -316,8 +339,7 @@ export function StepUpApprovalCard({
     });
   };
 
-  const submitRevision = (e: FormEvent) => {
-    e.preventDefault();
+  const triggerRevision = () => {
     const clean = note.trim();
     if (!clean || busy || !onRevise) return;
     onRevise(clean);
@@ -373,19 +395,15 @@ export function StepUpApprovalCard({
           })}
         </div>
 
-        {activeDangerFlags.map((flag) => {
-          const change = card.changes.find((c) => c.dangerFlag === flag);
-          const flagLabel = DANGER_LABELS[flag];
-          return (
-            <div key={flag} className="danger-callout" role="alert">
-              <AlertIcon />
-              <span>
-                {flagLabel}
-                {change ? ` · ${change.summary}` : ''}
-              </span>
-            </div>
-          );
-        })}
+        {activeDangerCallouts.map((warn) => (
+          <div key={warn.key} className="danger-callout" role="alert">
+            <AlertIcon />
+            <span>
+              {warn.label}
+              {warn.summary ? ` · ${warn.summary}` : ''}
+            </span>
+          </div>
+        ))}
 
         {card.agentProseNote && (
           <div className="untrusted-callout">
@@ -396,7 +414,7 @@ export function StepUpApprovalCard({
 
         {pending ? (
           <>
-            <form className="card-note-row" onSubmit={submitRevision}>
+            <div className="card-note-row">
               <input
                 className="card-note-input"
                 type="text"
@@ -409,13 +427,14 @@ export function StepUpApprovalCard({
               {onRevise && (
                 <button
                   className="compact-btn"
-                  type="submit"
-                  disabled={busy || note.trim().length === 0}
+                  type="button"
+                  disabled={busy || expired || note.trim().length === 0}
+                  onClick={triggerRevision}
                 >
                   Request revision
                 </button>
               )}
-            </form>
+            </div>
 
             <div className="approval-bar">
               <div className="code-group">
@@ -499,6 +518,7 @@ export interface DecisionAskCardProps {
   readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
   readonly onAnswer: (optionId: string, note?: string) => void;
+  readonly onSendGuidance?: (directive: string) => void;
 }
 
 export function DecisionAskCard({
@@ -509,21 +529,20 @@ export function DecisionAskCard({
   integrated = false,
   onOpenAgent,
   onAnswer,
+  onSendGuidance,
 }: DecisionAskCardProps) {
   const { theme } = useTheme();
   const [customNote, setCustomNote] = useState('');
   const chosen = card.options.find((o) => o.id === card.selectedOptionId);
   const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
   const toneClass = card.status === 'pending' ? ' is-ask' : ' is-approved';
-  const defaultReplyOption =
-    card.options.find((o) => /revise|edit/i.test(o.id) || /revise|edit/i.test(o.label)) ??
-    card.options[firstSafeIdx >= 0 ? firstSafeIdx : 0];
 
-  const submitCustom = (e: FormEvent) => {
+  // Security invariant (§9): typed text sends a follow-up directive to the agent but NEVER answers the card.
+  const submitGuidance = (e: FormEvent) => {
     e.preventDefault();
     const clean = customNote.trim();
-    if (!clean || busy || !defaultReplyOption) return;
-    onAnswer(defaultReplyOption.id, clean);
+    if (!clean || busy || !onSendGuidance) return;
+    onSendGuidance(`[Regarding "${card.title}"]: ${clean}`);
     setCustomNote('');
   };
 
@@ -573,23 +592,25 @@ export function DecisionAskCard({
               })}
             </Liquid>
 
-            <form className="card-note-row" onSubmit={submitCustom}>
+            <form className="card-note-row" onSubmit={submitGuidance}>
               <input
                 className="card-note-input"
                 type="text"
                 value={customNote}
                 disabled={busy}
                 onChange={(e) => setCustomNote(e.target.value)}
-                placeholder="Or type specific guidance or an edited reply…"
-                aria-label={`Custom reply for ${card.title}`}
+                placeholder="Attach a note before choosing, or send guidance to the agent…"
+                aria-label={`Guidance note for ${card.title}`}
               />
-              <button
-                className="compact-btn"
-                type="submit"
-                disabled={busy || customNote.trim().length === 0}
-              >
-                Send reply
-              </button>
+              {onSendGuidance && (
+                <button
+                  className="compact-btn"
+                  type="submit"
+                  disabled={busy || customNote.trim().length === 0}
+                >
+                  Send note
+                </button>
+              )}
             </form>
           </>
         ) : (

@@ -230,7 +230,7 @@ function PongCockpitShell() {
         if (next < 126) {
           setLeftOpen(false);
         } else {
-          const bound = Math.max(LEFT_MIN, Math.min(LEFT_MAX, vw - (rightOpen ? effRight : 0) - CENTER_MIN));
+          const bound = Math.max(LEFT_MIN, Math.min(LEFT_MAX, vw - (rightActive ? effRight : 0) - CENTER_MIN));
           setLeftOpen(true);
           setLeftWidth(clamp(next, LEFT_MIN, bound));
         }

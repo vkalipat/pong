@@ -85,7 +85,10 @@ export function SessionContextPanel() {
   const { contextSlices: slices, softWindow, contextMax, compacted } = vm.telemetry;
   const total = useMemo(() => slices.reduce((sum, s) => sum + s.tokens, 0), [slices]);
   const window_ = total <= softWindow ? softWindow : contextMax;
-  const reclaimable = useMemo(() => slices.filter((s) => s.reclaimable).reduce((sum, s) => sum + s.tokens, 0), [slices]);
+  const reclaimable = useMemo(
+    () => slices.reduce((sum, s) => sum + (s.reclaimableTokens ?? (s.reclaimable ? s.tokens : 0)), 0),
+    [slices],
+  );
 
   const barRef = useRef<HTMLCanvasElement>(null);
   const fxRef = useRef<HTMLCanvasElement>(null);
