@@ -1,5 +1,5 @@
-// Juice `.composer`: prompt input, harness controls with frosted popovers, local open-source voice input,
-// and the audio-reactive dot-matrix LED waveform along the bottom edge.
+// Inspora voice composer: frosted prompt card, model/harness/MCP/voice pills with frosted popovers, local
+// open-source voice input, and the audio-reactive dot-matrix LED waveform rising from the bottom edge.
 import {
   useCallback,
   useEffect,
@@ -83,9 +83,52 @@ const SIM_WORD_MS = 210;
 const SIM_FINALIZE_MS = 650;
 const HINT_MS = 4500;
 
-const DOT = 3; // Juice: 3px dots, 2.5px gap
-const DOT_STEP = 5.5;
-const LISTEN_GAIN = 1.3; // speech rarely saturates the analyser; lift it so the matrix uses its full height
+const DOT = 2.5; // Inspora: 2.5px LEDs, 1.8px gap
+const DOT_STEP = 4.3;
+const LISTEN_GAIN = 1.5; // speech rarely saturates the analyser; lift it so the matrix uses its full height
+
+type Rgb = readonly [number, number, number];
+/** Inspora LED spectrum, swept horizontally: emerald, cyan, blue, violet, magenta, pink, coral, orange. */
+const LIVE_SPECTRUM: readonly Rgb[] = [
+  [16, 185, 129],
+  [34, 211, 238],
+  [59, 130, 246],
+  [139, 92, 246],
+  [217, 70, 239],
+  [236, 72, 153],
+  [251, 113, 133],
+  [251, 146, 60],
+];
+/** Cool sweep while the local model transcribes. */
+const THINK_SPECTRUM: readonly Rgb[] = [
+  [34, 211, 238],
+  [103, 232, 249],
+  [125, 211, 252],
+  [165, 180, 252],
+  [129, 140, 248],
+];
+const PEAK_TINT: Rgb = [129, 140, 248]; // violet-blue at the top of tall columns
+
+function spectrumAt(spec: readonly Rgb[], t: number): Rgb {
+  const u = ((t % 1) + 1) % 1;
+  const pos = u * spec.length;
+  const i = Math.floor(pos);
+  const a = spec[i % spec.length]!;
+  const b = spec[(i + 1) % spec.length]!;
+  const f = pos - i;
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+const rgba = (c: Rgb, a: number) => `rgba(${c[0] | 0}, ${c[1] | 0}, ${c[2] | 0}, ${a.toFixed(3)})`;
+
+function ledHash(a: number, b: number): number {
+  const h = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return h - Math.floor(h);
+}
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -102,13 +145,6 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** Juice's LED palette: teal on the left, blue/violet in the middle, pink/magenta on the right. */
-function ledColor(normX: number, heightFrac: number): string {
-  if (normX < 0.38) return heightFrac > 0.5 ? '#2dd4bf' : '#14b8a6';
-  if (normX < 0.62) return heightFrac > 0.45 ? '#60a5fa' : '#8b5cf6';
-  return heightFrac > 0.45 ? '#ec4899' : '#d946ef';
 }
 
 // ---------------------------------------------------------------------------
@@ -129,20 +165,20 @@ const CloseIcon = ({ size = 14 }: { size?: number }) => (
 );
 
 const CheckIcon = () => (
-  <svg className="widget-pop-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg className="iv-pop-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="20 6 9 17 4 12" />
   </svg>
 );
 
 const LockIcon = () => (
-  <svg className="widget-gate-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="Gated by PingOne">
+  <svg className="iv-gate-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="Gated by PingOne">
     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
   </svg>
 );
 
 // ---------------------------------------------------------------------------
-// Popover: portalled so `.composer { overflow: hidden }` cannot clip it, anchored above the composer.
+// Popover: portalled so `.iv-composer { overflow: hidden }` cannot clip it, anchored above the composer.
 // ---------------------------------------------------------------------------
 
 interface PopoverProps {
@@ -159,7 +195,7 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
   useLayoutEffect(() => {
     const place = () => {
       const a = anchor.getBoundingClientRect();
-      const top = anchor.closest('.composer')?.getBoundingClientRect().top ?? a.top;
+      const top = anchor.closest('.iv-composer')?.getBoundingClientRect().top ?? a.top;
       const width = ref.current?.offsetWidth ?? 300;
       setPos({
         left: Math.max(12, Math.min(a.left, window.innerWidth - width - 12)),
@@ -213,13 +249,13 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
   return createPortal(
     <div
       ref={ref}
-      className="widget-pop"
+      className="iv-pop"
       role="menu"
       aria-label={title}
       style={pos ? { left: pos.left, bottom: pos.bottom } : { visibility: 'hidden' }}
       onKeyDown={onKeyDown}
     >
-      <div className="widget-pop-title">{title}</div>
+      <div className="iv-pop-title">{title}</div>
       {children}
     </div>,
     document.body,
@@ -471,6 +507,11 @@ export function VoiceComposer() {
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && (busy || composer.draft || composer.voiceError)) {
+      e.preventDefault();
+      cancel(); // cancels voice input, or clears the draft and any voice error
+      return;
+    }
     if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
     send();
@@ -520,87 +561,141 @@ export function VoiceComposer() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  // Hover/focus wakes a faint calm glow while idle (Inspora frames 00:05 and 00:13).
+  const [engaged, setEngaged] = useState(false);
+
   useEffect(() => {
     const canvas = waveRef.current;
     if (!canvas) return;
     const sparks: LedSpark[] = [];
     let raf = 0;
+    let heights: number[] = [];
 
-    const renderOnce = (now: number) => {
+    const renderOnce = (now: number): boolean => {
       const ctx = canvas.getContext('2d');
       const rect = canvas.getBoundingClientRect();
-      if (ctx && rect.width > 0) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.round(rect.width * dpr);
-        const h = Math.round(rect.height * dpr);
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, rect.width, rect.height);
-
-        const cols = Math.floor(rect.width / DOT_STEP);
-        const rows = Math.floor(rect.height / DOT_STEP);
-        const s = statusRef.current;
-        let frame: VoiceVisualizerFrame;
-        let scale = 1;
-        if (s === 'listening') {
-          scale = LISTEN_GAIN;
-          const cap = captureRef.current;
-          const mode = modeRef.current;
-          if (mode === 'live' && cap) frame = cap.readFrame(now, cols);
-          else if (mode === 'simulated') frame = generateSimulatedSpeechFrame(now, cols);
-          else frame = generateThinkingFrame(now, cols);
-        } else if (s === 'transcribing' || s === 'thinking') {
-          frame = generateThinkingFrame(now, cols);
-        } else {
-          frame = generateThinkingFrame(now * 0.6, cols); // calm idle ripple
-          scale = 0.3;
-        }
-
-        const heights: number[] = [];
-        for (let c = 0; c < cols; c += 1) {
-          const normX = c / cols;
-          const activeRows = Math.min(rows, Math.round((frame.bars[c] ?? 0) * rows * scale));
-          heights.push(activeRows);
-          for (let r = 0; r < activeRows; r += 1) {
-            const heightFrac = r / Math.max(1, rows);
-            ctx.fillStyle = ledColor(normX, heightFrac);
-            ctx.globalAlpha = 0.45 + (1 - heightFrac) * 0.55;
-            ctx.fillRect(c * DOT_STEP + 2, rect.height - (r + 1) * DOT_STEP, DOT, DOT);
-          }
-        }
-
-        // Onset sparks: a small dot lifts off the top of a column that just jumped.
-        if (!reducedMotion) {
-          for (const sp of frame.sparks) {
-            if (sparks.length >= 48) break;
-            if (sp.intensity < 0.3 || Math.random() > 0.35) continue; // keep sparks occasional
-            const rowsLit = heights[sp.col] ?? 0;
-            sparks.push({
-              x: sp.col * DOT_STEP + 2,
-              y: rect.height - (rowsLit + 1) * DOT_STEP,
-              vy: -(0.5 + sp.intensity * 1.4),
-              life: 0.6 + 0.4 * sp.intensity,
-              color: ledColor(sp.col / Math.max(1, cols), 1),
-            });
-          }
-        }
-        for (let i = sparks.length - 1; i >= 0; i -= 1) {
-          const p = sparks[i]!;
-          p.y += p.vy;
-          p.life *= 0.9;
-          if (p.life < 0.05 || p.y < -DOT) {
-            sparks.splice(i, 1);
-            continue;
-          }
-          ctx.fillStyle = p.color;
-          ctx.globalAlpha = p.life * 0.85;
-          ctx.fillRect(p.x + 0.5, p.y, 2, 2);
-        }
-        ctx.globalAlpha = 1;
+      if (!ctx || rect.width === 0) return false;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.round(rect.width * dpr);
+      const h = Math.round(rect.height * dpr);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
       }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      const s = statusRef.current;
+      const thinking = s === 'transcribing' || s === 'thinking';
+      if (s !== 'listening' && !thinking && !engaged) return false; // clean edge at rest
+
+      const cols = Math.floor(rect.width / DOT_STEP);
+      const rows = Math.floor(rect.height / DOT_STEP);
+      const half = Math.ceil(cols / 2) + 1;
+      let frame: VoiceVisualizerFrame;
+      let gain = 1;
+      let fade = 1;
+      if (s === 'listening') {
+        gain = LISTEN_GAIN;
+        const cap = captureRef.current;
+        const mode = modeRef.current;
+        if (mode === 'live' && cap) frame = cap.readFrame(now, half);
+        else if (mode === 'simulated') frame = generateSimulatedSpeechFrame(now, half);
+        else frame = generateThinkingFrame(now, half);
+      } else if (thinking) {
+        frame = generateThinkingFrame(now, half);
+        gain = 0.8;
+      } else {
+        frame = generateThinkingFrame(now * 0.5, half); // calm idle ripple on hover/focus
+        gain = 0.28;
+        fade = 0.45;
+      }
+
+      // Mountain silhouette: the lowest (loudest) bins sit at a slowly drifting centre and the higher
+      // bins spread outward, under a soft bell envelope, then a 3-tap smooth.
+      const centre = cols * (0.5 + 0.1 * Math.sin(now / 2300));
+      const raw: number[] = [];
+      for (let c = 0; c < cols; c += 1) {
+        const off = (c - centre) / (cols / 2);
+        const d = Math.min(1, Math.abs(off));
+        const idx = Math.min(half - 1, Math.round(d * (half - 1)) + (off > 0 ? 1 : 0));
+        const env = Math.exp(-d * d * 2.4) * 0.88 + 0.12;
+        raw.push((frame.bars[idx] ?? 0) * env * gain);
+      }
+      heights = raw.map((v, c) => {
+        const sm = ((raw[c - 1] ?? v) + v * 2 + (raw[c + 1] ?? v)) / 4;
+        return Math.min(rows, Math.pow(sm, 0.6) * rows); // lift quiet speech into a visible mound
+      });
+
+      const spectrum = thinking ? THINK_SPECTRUM : LIVE_SPECTRUM;
+      const drift = thinking ? now / 2600 : now / 9000;
+      const colorAt = (c: number): Rgb => spectrumAt(spectrum, c / cols + drift);
+      const flicker = Math.floor(now / 90);
+
+      // Ambient LED bloom painted under the silhouette.
+      ctx.globalCompositeOperation = 'lighter';
+      for (let c = 2; c < cols; c += 5) {
+        const hc = heights[c] ?? 0;
+        if (hc < 0.6) continue;
+        const x = c * DOT_STEP + DOT / 2;
+        const radius = hc * DOT_STEP * 1.5 + 12;
+        const g = ctx.createRadialGradient(x, rect.height, 0, x, rect.height, radius);
+        g.addColorStop(0, rgba(colorAt(c), 0.2 * fade));
+        g.addColorStop(1, rgba(colorAt(c), 0));
+        ctx.fillStyle = g;
+        ctx.fillRect(x - radius, rect.height - radius, radius * 2, radius);
+      }
+
+      // LED dots: white-hot core at the base of loud columns, spectrum colour above, violet-blue at the peaks.
+      for (let c = 0; c < cols; c += 1) {
+        const hc = heights[c] ?? 0;
+        const lit = Math.max(1, Math.ceil(hc));
+        const base = colorAt(c);
+        const intensity = hc / Math.max(1, rows);
+        for (let r = 0; r < lit; r += 1) {
+          const u = r / Math.max(1, hc); // 0 at the bottom, 1 at the column top
+          if (r > 0 && ledHash(c + flicker * 0.13, r) > 1 - u * u * 0.55) continue; // dither the crest
+          if (r === 0 && hc < 1 && ledHash(c, flicker) > 0.55 + intensity) continue; // sparse baseline
+          let col = mixRgb(base, PEAK_TINT, Math.max(0, u - 0.55) * (thinking ? 0.3 : 0.9));
+          const core = thinking ? 0 : Math.max(0, 1 - r / 3) * Math.min(1, intensity * 2.2);
+          col = mixRgb(col, [255, 255, 255], core * 0.85);
+          const alpha = (0.4 + 0.6 * (1 - u * 0.65)) * fade * (r === 0 && hc < 1 ? 0.45 : 1);
+          ctx.fillStyle = rgba(col, Math.min(1, alpha));
+          ctx.fillRect(c * DOT_STEP, rect.height - (r + 1) * DOT_STEP + (DOT_STEP - DOT), DOT, DOT);
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
+
+      // Single-dot sparks lift off energetic peaks.
+      if (!reducedMotion && s === 'listening') {
+        for (const sp of frame.sparks) {
+          if (sparks.length >= 40) break;
+          if (sp.intensity < 0.3 || Math.random() > 0.3) continue;
+          const c = Math.round(centre + (Math.random() < 0.5 ? -1 : 1) * (sp.col / half) * (cols / 2));
+          if (c < 0 || c >= cols) continue;
+          sparks.push({
+            x: c * DOT_STEP,
+            y: rect.height - (Math.ceil(heights[c] ?? 0) + 2) * DOT_STEP,
+            vy: -(0.25 + sp.intensity * 0.6),
+            life: 0.55 + 0.4 * sp.intensity,
+            color: rgba(colorAt(c), 1),
+          });
+        }
+      }
+      for (let i = sparks.length - 1; i >= 0; i -= 1) {
+        const p = sparks[i]!;
+        p.y += p.vy;
+        p.life *= 0.93;
+        if (p.life < 0.05 || p.y < -DOT) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.life * 0.8;
+        ctx.fillRect(p.x, Math.round(p.y / DOT_STEP) * DOT_STEP + (DOT_STEP - DOT), DOT, DOT);
+      }
+      ctx.globalAlpha = 1;
+      return true;
     };
 
     if (reducedMotion) {
@@ -610,12 +705,11 @@ export function VoiceComposer() {
       return () => ro.disconnect();
     }
     const tick = (now: number) => {
-      renderOnce(now);
-      raf = requestAnimationFrame(tick);
+      raf = renderOnce(now) ? requestAnimationFrame(tick) : 0;
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [reducedMotion, status]);
+  }, [reducedMotion, status, engaged]);
 
   // --- Derived labels -------------------------------------------------------
   const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
@@ -637,24 +731,34 @@ export function VoiceComposer() {
               : '· Local';
 
   const inputValue = busy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
-  const placeholder = listening ? 'Listening...' : status === 'transcribing' ? 'Transcribing locally...' : 'Ask me anything...';
+  const placeholder = listening ? 'Listening...' : status === 'transcribing' ? 'Thinking...' : 'Ask me anything...';
   const showCardHint = sentHint || CARD_ANSWER_WORDS.test(composer.draft);
   const attachedIds = new Set(composer.attachments.map((a) => a.id));
+  const canSend = !busy && composer.draft.trim().length > 0;
 
   return (
-    <div className="composer">
+    <div
+      className="iv-composer"
+      data-voice={status}
+      onPointerEnter={() => setEngaged(true)}
+      onPointerLeave={() => setEngaged(false)}
+      onFocus={() => setEngaged(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false);
+      }}
+    >
       {composer.attachments.length > 0 ? (
-        <div className="composer-attachments">
+        <div className="iv-attachments">
           {composer.attachments.map((a) => (
-            <span key={a.id} className="composer-attachment">
-              <span className="att-kind">{KIND_LABEL[a.kind]}</span>
-              <span className="att-name" title={a.name}>
+            <span key={a.id} className="iv-attachment">
+              <span className="iv-att-kind">{KIND_LABEL[a.kind]}</span>
+              <span className="iv-att-name" title={a.name}>
                 {a.name}
               </span>
-              <span className="att-size">{a.sizeLabel}</span>
+              <span className="iv-att-size">{a.sizeLabel}</span>
               <button
                 type="button"
-                className="att-remove"
+                className="iv-att-remove"
                 aria-label={`Remove ${a.name}`}
                 onClick={() => {
                   localFilesRef.current.delete(a.id);
@@ -668,32 +772,34 @@ export function VoiceComposer() {
         </div>
       ) : null}
 
-      <input
-        className="composer-input"
-        type="text"
-        placeholder={placeholder}
-        aria-label="Prompt or live voice transcription"
-        value={inputValue}
-        readOnly={busy}
-        onChange={(e) => controller.updateComposer({ draft: e.target.value })}
-        onKeyDown={onInputKeyDown}
-      />
+      <div className="iv-input-area">
+        <input
+          className="iv-input"
+          type="text"
+          placeholder={placeholder}
+          aria-label="Prompt or live voice transcription"
+          value={inputValue}
+          readOnly={busy}
+          onChange={(e) => controller.updateComposer({ draft: e.target.value })}
+          onKeyDown={onInputKeyDown}
+        />
+      </div>
 
       {composer.voiceError ? (
-        <div className="composer-hint composer-error" role="status">
+        <div className="iv-hint is-error" role="status">
           {composer.voiceError}
         </div>
       ) : showCardHint ? (
-        <div className="composer-hint" role="status">
-          <span className="hint-dot" aria-hidden="true" />
+        <div className="iv-hint" role="status">
+          <span className="iv-hint-dot" aria-hidden="true" />
           Typed text never answers a card. Use the card's own buttons to approve, deny or choose.
         </div>
       ) : null}
 
-      <div className="composer-controls">
-        <div className="composer-left">
+      <div className="iv-controls">
+        <div className="iv-left">
           <button
-            className="round-btn"
+            className="iv-round"
             type="button"
             title="Attach file"
             aria-label="Attach file"
@@ -701,14 +807,14 @@ export function VoiceComposer() {
             aria-expanded={open?.id === 'attach'}
             onClick={togglePopover('attach')}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
           </button>
 
           <button
-            className="composer-chip"
+            className="iv-pill"
             type="button"
             aria-haspopup="menu"
             aria-expanded={open?.id === 'model'}
@@ -720,7 +826,7 @@ export function VoiceComposer() {
           </button>
 
           <button
-            className="composer-chip mono"
+            className="iv-pill"
             type="button"
             aria-haspopup="menu"
             aria-expanded={open?.id === 'harness'}
@@ -728,10 +834,11 @@ export function VoiceComposer() {
             onClick={togglePopover('harness')}
           >
             {HARNESS_CHIP_LABEL[harnessMode]}
+            <ChevronIcon />
           </button>
 
           <button
-            className="composer-chip"
+            className="iv-pill"
             type="button"
             title="MCP Tools"
             aria-haspopup="menu"
@@ -739,59 +846,75 @@ export function VoiceComposer() {
             disabled={!session}
             onClick={togglePopover('mcp')}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-              <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-              <line x1="12" y1="22.08" x2="12" y2="12" />
-            </svg>
             MCP
-            {activeMcp > 0 ? <span className="chip-count">{activeMcp}</span> : null}
+            {activeMcp > 0 ? <span className="iv-pill-count">{activeMcp}</span> : null}
           </button>
-        </div>
 
-        <div className="composer-right">
           <button
-            className="local-pill"
+            className="iv-pill is-voice"
             type="button"
             aria-haspopup="menu"
             aria-expanded={open?.id === 'voice'}
             onClick={togglePopover('voice')}
           >
-            {shortVoiceLabel(voiceSpec.label)} <span>{voiceSuffix}</span>
+            <span className={installed[voiceSpec.id] ? 'iv-ready-dot on' : 'iv-ready-dot'} aria-hidden="true" />
+            {shortVoiceLabel(voiceSpec.label)} <span className="iv-pill-dim">{voiceSuffix}</span>
           </button>
+        </div>
 
-          <button
-            className={listening ? 'round-btn voice-btn active' : 'round-btn voice-btn'}
-            type="button"
-            id="micToggle"
-            aria-label={listening ? 'Stop listening' : 'Start voice input'}
-            aria-pressed={listening}
-            disabled={status === 'transcribing'}
-            onClick={toggleMic}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          </button>
-
-          <button
-            className="round-btn"
-            type="button"
-            id="cancelVoice"
-            aria-label={busy ? 'Cancel voice input' : 'Clear draft'}
-            onClick={cancel}
-          >
-            <CloseIcon />
-          </button>
+        <div className="iv-right">
+          {busy ? (
+            <>
+              <button
+                className="iv-round"
+                type="button"
+                id="micToggle"
+                aria-label={listening ? 'Stop listening' : 'Transcribing'}
+                aria-pressed={listening}
+                disabled={status === 'transcribing'}
+                onClick={toggleMic}
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
+                  <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
+                  <line x1="12" y1="18.5" x2="12" y2="21.5" />
+                </svg>
+              </button>
+              <button className="iv-round" type="button" id="cancelVoice" aria-label="Cancel voice input" onClick={cancel}>
+                <CloseIcon size={15} />
+              </button>
+            </>
+          ) : (
+            <>
+              {canSend ? (
+                <button className="iv-send" type="button" aria-label="Send prompt" onClick={send}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="12" y1="19" x2="12" y2="5" />
+                    <polyline points="5 12 12 5 19 12" />
+                  </svg>
+                </button>
+              ) : null}
+              <button
+                className="iv-round"
+                type="button"
+                id="micToggle"
+                aria-label="Start voice input"
+                aria-pressed={false}
+                onClick={toggleMic}
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="6" y1="10" x2="6" y2="14" />
+                  <line x1="10" y1="6.5" x2="10" y2="17.5" />
+                  <line x1="14" y1="8.5" x2="14" y2="15.5" />
+                  <line x1="18" y1="10.5" x2="18" y2="13.5" />
+                </svg>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="waveform-wrap" role="img" aria-label="Live multicolor dot-matrix LED voice waveform">
-        <canvas id="voiceWaveform" ref={waveRef} />
-      </div>
-
+      <canvas className="iv-wave" id="voiceWaveform" ref={waveRef} role="img" aria-label="Live multicolor dot-matrix LED voice waveform" />
       <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
 
       {open?.id === 'attach' ? (
@@ -802,7 +925,7 @@ export function VoiceComposer() {
               <button
                 key={attachment.id}
                 type="button"
-                className="widget-pop-item"
+                className="iv-pop-item"
                 role="menuitemcheckbox"
                 aria-checked={on}
                 onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
@@ -812,7 +935,7 @@ export function VoiceComposer() {
                   {sub} · <span className="mono">{attachment.name}</span>
                 </span>
                 <span className="pop-right">
-                  <span className="widget-pop-badge">{attachment.sizeLabel}</span>
+                  <span className="iv-pop-badge">{attachment.sizeLabel}</span>
                   {on ? <CheckIcon /> : null}
                 </span>
               </button>
@@ -820,7 +943,7 @@ export function VoiceComposer() {
           })}
           <button
             type="button"
-            className="widget-pop-item"
+            className="iv-pop-item"
             role="menuitem"
             onClick={() => {
               closePopover(false);
@@ -839,7 +962,7 @@ export function VoiceComposer() {
             <button
               key={m.id}
               type="button"
-              className="widget-pop-item"
+              className="iv-pop-item"
               role="menuitemradio"
               aria-checked={m.id === session.model}
               onClick={() => {
@@ -850,8 +973,8 @@ export function VoiceComposer() {
               <span className="pop-label">{m.label}</span>
               <span className="pop-sub">{m.description}</span>
               <span className="pop-right">
-                <span className="widget-pop-badge">{Math.round(m.contextWindowTokens / 1_000_000)}M ctx</span>
-                <span className={m.speedTier === 'fast' ? 'widget-pop-badge green' : m.speedTier === 'deep' ? 'widget-pop-badge amber' : 'widget-pop-badge'}>
+                <span className="iv-pop-badge">{Math.round(m.contextWindowTokens / 1_000_000)}M ctx</span>
+                <span className={m.speedTier === 'fast' ? 'iv-pop-badge green' : m.speedTier === 'deep' ? 'iv-pop-badge amber' : 'iv-pop-badge'}>
                   {SPEED_LABEL[m.speedTier]}
                 </span>
               </span>
@@ -866,7 +989,7 @@ export function VoiceComposer() {
             <button
               key={h.id}
               type="button"
-              className="widget-pop-item"
+              className="iv-pop-item"
               role="menuitemradio"
               aria-checked={h.id === session.harnessMode}
               onClick={() => {
@@ -884,14 +1007,14 @@ export function VoiceComposer() {
 
       {open?.id === 'mcp' && session ? (
         <Popover anchor={open.anchor} title={`MCP servers · ${activeMcp} on`} onClose={closePopover}>
-          {mcpServers.length === 0 ? <div className="widget-pop-item pop-sub">No MCP servers imported.</div> : null}
+          {mcpServers.length === 0 ? <div className="iv-pop-item pop-sub">No MCP servers imported.</div> : null}
           {mcpServers.map((s) => {
             const on = isMcpOn(session.enabledMcpServers, s);
             return (
               <button
                 key={s.id}
                 type="button"
-                className="widget-pop-item"
+                className="iv-pop-item"
                 role="menuitemcheckbox"
                 aria-checked={on}
                 onClick={() => {
@@ -909,8 +1032,8 @@ export function VoiceComposer() {
                   {s.transport} · {s.endpointOrCommand}
                 </span>
                 <span className="pop-right">
-                  {s.gatedByPingOne ? <span className="widget-pop-badge green">PingOne Gate</span> : null}
-                  <span className={on ? 'widget-switch on' : 'widget-switch'} aria-hidden="true" />
+                  {s.gatedByPingOne ? <span className="iv-pop-badge green">PingOne Gate</span> : null}
+                  <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
                 </span>
               </button>
             );
@@ -926,7 +1049,7 @@ export function VoiceComposer() {
               <button
                 key={m.id}
                 type="button"
-                className="widget-pop-item"
+                className="iv-pop-item"
                 role="menuitemradio"
                 aria-checked={m.id === composer.voiceModelId}
                 onClick={() => selectVoiceModel(m.id)}
@@ -936,7 +1059,7 @@ export function VoiceComposer() {
                   {m.license} · ~{m.approxSizeMb} MB · {m.description}
                 </span>
                 <span className="pop-right">
-                  <span className={ok ? 'widget-pop-badge green' : 'widget-pop-badge'}>
+                  <span className={ok ? 'iv-pop-badge green' : 'iv-pop-badge'}>
                     {ok === undefined ? 'Checking' : ok ? 'Installed' : 'Download'}
                   </span>
                   {m.id === composer.voiceModelId ? <CheckIcon /> : null}
