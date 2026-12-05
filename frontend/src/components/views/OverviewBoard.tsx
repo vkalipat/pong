@@ -18,6 +18,7 @@ import {
   useLiveClock,
 } from './AgentChatView';
 import { AuditTrailView } from './AuditTrailView';
+import { FleetPulseCanvas } from '../widgets';
 import '../../styles/extensions.css';
 
 export type OverviewSectionId = 'approvals' | 'agents' | 'trail';
@@ -158,6 +159,15 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                 <span className={`ov-dot ${chainTone}`} aria-hidden="true" />
                 <span className="mono">{chainLabel}</span>
               </span>
+              <span className="ov-stat">
+                <span className="ov-dot green" aria-hidden="true" />
+                <span className="mono">
+                  {(() => {
+                    const n = vm.state.orgConfig.importedSetup.mcpServers.filter((m) => m.enabled).length;
+                    return `${n} ${n === 1 ? 'connector' : 'connectors'}`;
+                  })()}
+                </span>
+              </span>
             </div>
           </div>
 
@@ -217,6 +227,13 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
             ))}
           </Liquid>
         </div>
+
+        <FleetPulseCanvas
+          sessions={sessions}
+          activeRuns={vm.telemetry.activeRuns}
+          pendingBySession={pendingBySession}
+          onOpenAgent={onOpenAgentChat}
+        />
       </header>
 
       <div

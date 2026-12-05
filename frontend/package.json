@@ -1,8 +1,11 @@
 {
   "name": "pong-cockpit-frontend",
+  "description": "Pong agent cockpit for Ping teams",
+  "author": "Vedant Kalipatnapu",
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -10,7 +13,65 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "install:voice-model": "node scripts/install-voice-model.mjs"
+    "install:voice-model": "node scripts/install-voice-model.mjs",
+    "app:icon": "node scripts/build-mac-icon.mjs",
+    "app:dev": "PONG_DEV_URL=http://127.0.0.1:5173 electron electron/main.cjs",
+    "app:dmg": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64"
+  },
+  "build": {
+    "appId": "com.pingidentity.pong",
+    "productName": "Pong",
+    "asar": true,
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "directories": {
+      "buildResources": "build",
+      "output": "../release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/main.cjs",
+      "electron/preload.cjs",
+      "electron/protocol.cjs",
+      "!node_modules/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Pong uses the microphone for local voice dictation into agent prompts."
+      }
+    },
+    "dmg": {
+      "title": "Pong",
+      "icon": "build/icon.icns",
+      "window": {
+        "width": 540,
+        "height": 360
+      },
+      "contents": [
+        {
+          "x": 140,
+          "y": 175
+        },
+        {
+          "x": 400,
+          "y": 175,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -26,6 +87,8 @@
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.8.3",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

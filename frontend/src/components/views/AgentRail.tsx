@@ -131,7 +131,7 @@ export function AgentRail({
       <div className="hl-sidebar-top">
         <button className="hl-brand" type="button" onClick={() => onOpenSettings('pingone')} title="Pong Settings">
           <span className="hl-brand-mark" aria-hidden="true">
-            <PongLogo size={26} badge />
+            <PongLogo size={26} badge active={Object.keys(vm.telemetry.activeRuns).length > 0} />
           </span>
           <span className="hl-brand-name">pong</span>
         </button>

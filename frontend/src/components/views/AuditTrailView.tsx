@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import type { GateDecision } from '../../types/cockpit';
+import { AuditChainCanvas } from '../widgets';
 import '../../styles/extensions.css';
 
 const GREEN: ReadonlySet<GateDecision> = new Set(['allowed-read', 'step-up-approved']);
@@ -24,6 +25,13 @@ export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTra
   const v = vm.telemetry.trailVerification;
   const checking = vm.telemetry.trailRevision !== vm.telemetry.verifiedTrailRevision;
   const [busy, setBusy] = useState(false);
+  const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
+
+  const selectSeq = (seq: number) => {
+    setSelectedSeq(seq);
+    const el = document.querySelector<HTMLElement>(`[data-trail-seq="${seq}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
 
   const run = async (action: () => Promise<unknown>) => {
     if (busy) return;
@@ -76,11 +84,24 @@ export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTra
         </div>
       </div>
 
+      {trail.length > 0 && (
+        <AuditChainCanvas
+          trail={trail}
+          verification={v}
+          selectedSeq={selectedSeq}
+          onSelectSeq={selectSeq}
+        />
+      )}
+
       {trail.length === 0 && <div className="empty-note">No audit entries.</div>}
 
       <ol className={integrated ? 'trail-list is-integrated' : 'trail-list'}>
         {trail.map((e) => (
-          <li key={e.id} className={`trail-entry${integrated ? ' is-integrated' : ''}${!v.valid && v.brokenAtSeq === e.seq ? ' broken' : ''}`}>
+          <li
+            key={e.id}
+            data-trail-seq={e.seq}
+            className={`trail-entry${integrated ? ' is-integrated' : ''}${!v.valid && v.brokenAtSeq === e.seq ? ' broken' : ''}${selectedSeq === e.seq ? ' is-selected' : ''}`}
+          >
             <div className="trail-entry-head">
               <span className="trail-seq">#{e.seq}</span>
               <span className="tool-pill mono">{e.tool}</span>

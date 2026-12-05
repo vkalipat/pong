@@ -10,13 +10,25 @@
 
 ## Quick Start
 
+Run locally in a browser on `http://127.0.0.1:5173`:
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. First launch opens the four-step workspace setup modal (Identity, Model, Connectors, Launch). You can reopen setup from **Settings > Setup**.
+Or build and install the native macOS desktop app (`.dmg` for Apple Silicon):
+
+```bash
+cd frontend
+npm run app:dmg
+open ../release/Pong-0.1.0-arm64.dmg
+```
+
+To run the macOS desktop shell against the live Vite dev server, start `npm run dev` in one terminal and run `npm run app:dev` in another.
+
+First launch opens the four-step workspace setup modal (Identity, Model, Connectors, Launch). You can reopen setup from **Settings > Setup**.
 
 Optional local voice transcription downloads Moonshine ONNX weights into `frontend/public/models/` (gitignored):
 

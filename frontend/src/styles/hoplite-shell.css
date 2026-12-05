@@ -125,6 +125,21 @@ input, select, textarea {
   isolation: isolate;
 }
 
+html[data-desktop="mac"] .hl-tray {
+  padding-top: 38px;
+}
+
+html[data-desktop="mac"] .hl-tray::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 38px;
+  z-index: 40;
+  -webkit-app-region: drag;
+}
+
 .hl-tray.is-resizing {
   user-select: none;
   cursor: col-resize;

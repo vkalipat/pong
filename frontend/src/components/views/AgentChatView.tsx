@@ -5,6 +5,7 @@ import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
 import { orbPropsForSession } from '../../lib/agentAvatars';
+import { CibaSealStrip } from '../widgets';
 import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
 import '../../styles/extensions.css';
 
@@ -362,6 +363,16 @@ export function StepUpApprovalCard({
       </div>
 
       <div className="card-body">
+        <CibaSealStrip
+          card={card}
+          activeChanges={activeChanges}
+          remainingMs={remaining}
+          keptCount={keptCount}
+          totalCount={card.changes.length}
+          activeDangerCount={activeDangerCallouts.length}
+          excludedMask={Array.from(excludedIds).sort().join(',')}
+        />
+
         <div className="change-list">
           {card.changes.map((c) => {
             const excluded = excludedIds.has(c.id);
