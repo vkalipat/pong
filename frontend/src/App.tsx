@@ -45,12 +45,13 @@ function CockpitShell() {
   const [openModal, setOpenModal] = useState<ActiveModal>(null);
   const [filter, setFilter] = useState<InspectorFilter>('all');
 
-  // Hoplite's `C` shortcut: open New agent from anywhere outside a text field.
+  // Hoplite's `C` shortcut: open New agent from anywhere outside a text field or open dialog/menu.
   useEffect(() => {
     if (openModal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== 'c' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       e.preventDefault();
       setOpenModal('new-agent');
     };
@@ -83,9 +84,9 @@ function CockpitShell() {
         <div className="hl-inspector-head">
           <span className="hl-inspector-title">
             Activity
-            <span className="hl-gate-pill">
+            <span className="hl-gate-pill" title="Local PingOne Gate simulation; no live PingOne CIBA backend connected">
               <span className="hl-gate-dot" aria-hidden="true" />
-              PingOne Gate Active
+              Gate Sim Active
             </span>
           </span>
           <div className="hl-tabs" role="group" aria-label="Filter activity panels">

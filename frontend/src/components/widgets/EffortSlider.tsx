@@ -111,7 +111,7 @@ export function EffortSlider() {
   const burstRef = useRef<HTMLCanvasElement>(null);
   const sparksRef = useRef<Spark[]>([]);
   const rafRef = useRef(0);
-  const scrubbingRef = useRef(false);
+  const dragRef = useRef<{ pointerId: number; sessionId: string } | null>(null);
   const [trackW, setTrackW] = useState(0);
   const [reduced, setReduced] = useState(prefersReducedMotion);
   const [morphed, setMorphed] = useState(false);
@@ -245,17 +245,20 @@ export function EffortSlider() {
   }, [render]);
 
   useEffect(() => {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    if (reduced) sparksRef.current = [];
     render(performance.now());
     ensureLoop();
-  }, [level, trackW, horizonHex, accentHex, render, ensureLoop]);
-
-  useEffect(
-    () => () => {
+    return () => {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
-    },
-    [],
-  );
+    };
+  }, [level, trackW, horizonHex, accentHex, reduced, render, ensureLoop]);
+
+  useEffect(() => {
+    dragRef.current = null;
+  }, [session?.id]);
 
   const burst = (next: number) => {
     if (reduced) return;
@@ -293,19 +296,21 @@ export function EffortSlider() {
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (disabled || e.button !== 0) return;
-    scrubbingRef.current = true;
+    if (disabled || !session || e.button !== 0 || dragRef.current !== null) return;
+    dragRef.current = { pointerId: e.pointerId, sessionId: session.id };
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.focus();
     setLevel(levelFromPointer(e.clientX));
   };
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (scrubbingRef.current) setLevel(levelFromPointer(e.clientX));
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || drag.sessionId !== session?.id) return;
+    setLevel(levelFromPointer(e.clientX));
   };
 
-  const endScrub = () => {
-    scrubbingRef.current = false;
+  const endScrub = (e: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -368,6 +373,7 @@ export function EffortSlider() {
         onPointerMove={onPointerMove}
         onPointerUp={endScrub}
         onPointerCancel={endScrub}
+        onLostPointerCapture={endScrub}
       >
         <canvas className="gb-fill" ref={fillRef} aria-hidden="true" />
         {trackW > 0 && THINKING_EFFORTS.map((e, i) =>

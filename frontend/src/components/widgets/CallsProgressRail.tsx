@@ -1,10 +1,9 @@
 // Inspora `tests-visualised`: header with status icon and pass/hold counts, a white area line graph of
 // calls finished per second with red/amber stems at gate holds, an inner repair card, and one row of
 // thin capsule ticks per call track.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useCockpit, type CallTrack, type ThroughputPoint } from '../../lib/cockpitController';
 
-const RATE_SCALE = 27; // throughput values are 0..1; draw them as calls finished per second
 const STEM_COLORS = { blocked: '#ef4444', hold: '#f59e0b' } as const;
 
 const prefersReducedMotion = () =>
@@ -19,14 +18,31 @@ function tickCount(id: string): number {
 
 type TickState = 'done' | 'head' | 'blocked' | 'rest';
 
+function isBlockedTrack(track: CallTrack): boolean {
+  return track.tone === 'red' && (track.pct >= 100 || /denied|blocked/i.test(track.statusLabel ?? ''));
+}
+
 function trackTicks(track: CallTrack): TickState[] {
   const n = tickCount(track.id);
-  const done = Math.min(n, Math.round((Math.max(0, Math.min(100, track.pct)) / 100) * n));
+  const clampedPct = Math.max(0, Math.min(100, track.pct));
+  const done = Math.min(n, Math.round((clampedPct / 100) * n));
+  if (isBlockedTrack(track)) {
+    const blockedCount = Math.max(1, done);
+    return Array.from({ length: n }, (_, i) => (i < blockedCount ? 'blocked' : 'rest'));
+  }
+  const stopIdx = Math.min(n - 1, done);
   return Array.from({ length: n }, (_, i) => {
-    if (i < done) return 'done';
-    if (i === done && track.tone === 'red') return 'blocked';
-    if (i === done && track.tone === 'amber') return 'head';
-    return 'rest';
+    if (track.tone === 'red') {
+      if (i < stopIdx) return 'done';
+      if (i === stopIdx) return 'blocked';
+      return 'rest';
+    }
+    if (track.tone === 'amber') {
+      if (i < stopIdx) return 'done';
+      if (i === stopIdx) return 'head';
+      return 'rest';
+    }
+    return i < done ? 'done' : 'rest';
   });
 }
 
@@ -151,11 +167,20 @@ export function CallsProgressRail() {
   const { elapsedSec, throughput, tracks, repairBanner } = vm.telemetry;
   const session = vm.activeSession;
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const animate = throughput.some((p) => p.marker) && !prefersReducedMotion();
+    const animate = throughput.some((p) => p.marker) && !reducedMotion;
     const plotRight = repairBanner ? 0.55 : 1;
     let raf = 0;
     const frame = (now: number) => {
@@ -171,16 +196,23 @@ export function CallsProgressRail() {
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [throughput, repairBanner]);
+  }, [throughput, repairBanner, reducedMotion]);
 
-  const ticks = tracks.map(trackTicks);
-  const totalCalls = ticks.reduce((sum, t) => sum + t.length, 0);
-  const passed = ticks.reduce((sum, t) => sum + t.filter((s) => s === 'done').length, 0);
-  const held = tracks.filter((t) => t.tone === 'red').length;
-  const blocked = Boolean(repairBanner && /hijack|blocked|denied/i.test(repairBanner));
-  const allClear = !repairBanner && tracks.length > 0 && tracks.every((t) => t.tone === 'green' && t.pct >= 100);
-  const peak = Math.round(Math.max(0, ...throughput.map((p) => p.value)) * RATE_SCALE);
-  const title = repairBanner ? (blocked ? 'Blocked at PingOne Gate' : 'Holding at PingOne Gate') : allClear ? 'All calls verified' : 'Running crew calls';
+  const passed = tracks.filter((t) => t.tone === 'green').length;
+  const blockedCount = tracks.filter(isBlockedTrack).length;
+  const heldCount = tracks.filter((t) => t.tone === 'red' && !isBlockedTrack(t)).length;
+  const blocked = Boolean((repairBanner && /hijack|blocked|denied/i.test(repairBanner)) || (blockedCount > 0 && heldCount === 0));
+  const allClear = !repairBanner && tracks.length > 0 && tracks.every((t) => t.tone === 'green');
+  const peakPct = Math.round(Math.max(0, ...throughput.map((p) => p.value)) * 100);
+  const title = repairBanner
+    ? blocked
+      ? 'Blocked at PingOne Gate'
+      : 'Holding at PingOne Gate'
+    : blockedCount > 0
+      ? 'Denied at PingOne Gate'
+      : allClear
+        ? 'All tracks verified'
+        : 'Running crew tracks';
   const crew = session?.crewName ?? session?.name ?? 'Crew';
   const env = session?.environment;
 
@@ -214,20 +246,32 @@ export function CallsProgressRail() {
         <div className="tv-stats">
           <span className="tv-elapsed">{elapsedSec.toFixed(1)}s</span>
           <span className="tv-counts">
-            <span className="tv-passed">{passed} passed</span> ·{' '}
-            <span className={held === 0 ? 'tv-failed' : blocked ? 'tv-failed is-red' : 'tv-failed is-amber'}>
-              {held} {blocked ? 'blocked' : 'held'}
-            </span>
+            <span className="tv-passed">{passed} passed</span>
+            {blockedCount > 0 ? (
+              <>
+                {' '}· <span className="tv-failed is-red">{blockedCount} blocked</span>
+              </>
+            ) : null}
+            {heldCount > 0 ? (
+              <>
+                {' '}· <span className="tv-failed is-amber">{heldCount} held</span>
+              </>
+            ) : null}
+            {blockedCount === 0 && heldCount === 0 ? (
+              <>
+                {' '}· <span className="tv-failed">0 held</span>
+              </>
+            ) : null}
           </span>
         </div>
       </header>
 
       <div className="tv-caption">
-        <span>Calls finished per second</span>
-        <span className="tv-mono">peak {peak}/s</span>
+        <span>Activity throughput</span>
+        <span className="tv-mono">peak {peakPct}%</span>
       </div>
 
-      <div className="tv-graph" role="img" aria-label="Calls finished per second, with gate hold markers">
+      <div className="tv-graph" role="img" aria-label="Normalized activity throughput with gate hold markers">
         <canvas ref={canvasRef} />
         {repairBanner ? (
           <>
@@ -248,9 +292,9 @@ export function CallsProgressRail() {
 
       <div className="tv-caption tv-foot">
         <span>
-          {totalCalls} calls · {elapsedSec.toFixed(1)}s
+          {tracks.length} tracks · {elapsedSec.toFixed(1)}s
         </span>
-        <span>Gate live</span>
+        <span>Local gate sim</span>
       </div>
 
       <div className="tv-list">

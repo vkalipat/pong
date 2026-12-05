@@ -256,7 +256,6 @@ button.inline-chip:hover:not(:disabled) {
 }
 
 .scene-chip-wrap {
-  position: relative;
   min-width: 0;
 }
 
@@ -287,10 +286,13 @@ button.inline-chip:hover:not(:disabled) {
 
 .scene-drawer {
   position: absolute;
-  right: 0;
-  top: calc(100% + 10px);
+  left: 12px;
+  right: 12px;
+  top: calc(100% + 6px);
   z-index: 40;
-  width: min(540px, calc(100vw - 40px));
+  width: auto;
+  max-width: 540px;
+  margin-left: auto;
   max-height: min(62vh, 560px);
   overflow: auto;
   background: rgba(255, 255, 255, 0.97);
@@ -632,12 +634,12 @@ button.inline-chip:hover:not(:disabled) {
   transition: filter 150ms ease, transform 100ms ease;
 }
 .btn-approve {
-  background: linear-gradient(180deg, #22c55e, #16a34a);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(22, 163, 74, 0.35);
+  background: linear-gradient(180deg, #15803d, #166534);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(21, 128, 61, 0.35);
 }
 .btn-deny {
-  background: linear-gradient(180deg, #f43f5e, #e11d48);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(225, 29, 72, 0.35);
+  background: linear-gradient(180deg, #be123c, #9f1239);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(190, 18, 60, 0.35);
 }
 .btn-approve:hover:not(:disabled),
 .btn-deny:hover:not(:disabled) { filter: brightness(1.06); }

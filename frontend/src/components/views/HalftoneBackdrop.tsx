@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { HALFTONE_BACKGROUNDS } from '../../data/halftoneBackgrounds';
 import type { HalftoneBackground } from '../../types/cockpit';
@@ -54,19 +54,36 @@ export function HalftoneBackdrop() {
 export function HalftoneSceneChip() {
   const { controller, vm } = useCockpit();
   const [open, setOpen] = useState(false);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const session = vm.activeSession;
   const usedBy = new Map(vm.state.sessions.map((s) => [s.backgroundIndex, s.name]));
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setOpen(false);
+      chipRef.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (drawerRef.current?.contains(target) || chipRef.current?.contains(target)) return;
+      setOpen(false);
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
   }, [open]);
 
   return (
     <div className="scene-chip-wrap">
       <button
+        ref={chipRef}
         className="scene-chip"
         type="button"
         aria-expanded={open}
@@ -80,7 +97,7 @@ export function HalftoneSceneChip() {
         <span className="scene-chip-label">{sceneLabel(vm.activeBackground)}</span>
       </button>
       {open && (
-        <div className="scene-drawer" role="dialog" aria-label="Halftone scene gallery">
+        <div ref={drawerRef} className="scene-drawer" role="dialog" aria-label="Halftone scene gallery">
           <div className="panel-top">
             <span className="panel-title-wrap">Halftone scenes</span>
             <span className="mono-val">{session ? session.name : 'No session'}</span>

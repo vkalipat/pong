@@ -42,10 +42,11 @@ function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [active]);
-  return now;
+  return active ? Math.max(now, Date.now()) : now;
 }
 
 /** Pending step-up first, then active session ask cards, then other pending, then resolved. */
@@ -265,7 +266,7 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
           <div className="resolved-stack">
             <div className={`resolved-banner ${approved ? 'approved' : 'denied'}`}>
               {approved
-                ? `✓ Step-up approved · CIBA ${card.bindingCode} signed`
+                ? `✓ Step-up approved locally (simulated · ${card.bindingCode})`
                 : card.status === 'expired'
                   ? `✕ Approval expired · nothing written to ${card.environment}`
                   : `✕ Change denied · Gate blocked write to ${card.environment}`}

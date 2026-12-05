@@ -190,17 +190,24 @@ interface PopoverProps {
 
 function Popover({ anchor, title, onClose, children }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
 
   useLayoutEffect(() => {
     const place = () => {
       const a = anchor.getBoundingClientRect();
-      const top = anchor.closest('.iv-composer')?.getBoundingClientRect().top ?? a.top;
-      const width = ref.current?.offsetWidth ?? 300;
-      setPos({
-        left: Math.max(12, Math.min(a.left, window.innerWidth - width - 12)),
-        bottom: window.innerHeight - top + 8,
-      });
+      const box = anchor.closest('.iv-composer')?.getBoundingClientRect() ?? a;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(ref.current?.offsetWidth ?? 300, vw - 24);
+      const popHeight = ref.current?.offsetHeight ?? 240;
+      const left = Math.max(12, Math.min(a.left, vw - width - 12));
+      const spaceAbove = box.top - 16;
+      const spaceBelow = vh - box.bottom - 16;
+      if (spaceAbove >= Math.min(popHeight, 200) || spaceAbove >= spaceBelow) {
+        setPos({ left, bottom: vh - box.top + 8, maxHeight: Math.max(120, Math.min(420, spaceAbove)) });
+      } else {
+        setPos({ left, top: box.bottom + 8, maxHeight: Math.max(120, Math.min(420, spaceBelow)) });
+      }
     };
     place();
     window.addEventListener('resize', place);
@@ -233,10 +240,16 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
   useEffect(() => {
     const items = ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]');
     const checked = ref.current?.querySelector<HTMLElement>('[role^="menuitem"][aria-checked="true"]');
-    (checked ?? items?.[0])?.focus();
+    const target = checked ?? items?.[0] ?? ref.current;
+    target?.focus();
   }, []);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      onClose(true);
+      return;
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
@@ -251,9 +264,22 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
       ref={ref}
       className="iv-pop"
       role="menu"
+      tabIndex={-1}
       aria-label={title}
-      style={pos ? { left: pos.left, bottom: pos.bottom } : { visibility: 'hidden' }}
+      style={
+        pos
+          ? {
+              left: pos.left,
+              ...(pos.top !== undefined ? { top: pos.top } : { bottom: pos.bottom }),
+              maxHeight: pos.maxHeight,
+            }
+          : { visibility: 'hidden' }
+      }
       onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && !ref.current?.contains(next) && !anchor.contains(next)) onClose(false);
+      }}
     >
       <div className="iv-pop-title">{title}</div>
       {children}
@@ -295,6 +321,10 @@ export function VoiceComposer() {
   const partialReqIdsRef = useRef<Set<string>>(new Set());
   const localFilesRef = useRef<Map<string, File>>(new Map());
   const tokenRef = useRef(0); // bumps on start/cancel so stale async work is ignored
+  const sttGenRef = useRef(0); // bumps when worker/model changes so stale worker callbacks are ignored
+  const sessionIdRef = useRef<string | null>(session?.id ?? null);
+  sessionIdRef.current = session?.id ?? null;
+  const captureSessionIdRef = useRef<string | null>(null);
   const timersRef = useRef<{ words?: number; partial?: number; finalize?: number; hint?: number }>({});
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -336,13 +366,39 @@ export function VoiceComposer() {
     };
   }, [controller, clearVoiceTimers]);
 
+  // Cancel active capture or pending transcription if the user switches to a different agent session.
+  useEffect(() => {
+    if (captureSessionIdRef.current === null || captureSessionIdRef.current === (session?.id ?? null)) return;
+    tokenRef.current += 1;
+    partialReqIdsRef.current.clear();
+    clearVoiceTimers();
+    pendingFinalRef.current = null;
+    modeRef.current = null;
+    captureSessionIdRef.current = null;
+    void captureRef.current?.dispose();
+    captureRef.current = null;
+    const s = controller.getSnapshot().state.composer.voiceStatus;
+    if (s === 'listening' || s === 'transcribing') {
+      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
+    }
+  }, [session?.id, controller, clearVoiceTimers]);
+
   const ensureStt = (): SttController | null => {
     if (sttRef.current) return sttRef.current;
+    const gen = ++sttGenRef.current;
     try {
       const stt = createLocalSttClient({
-        onStatus: (s) => controller.updateComposer({ voiceModelStatus: s }),
-        onProgress: (p) => controller.updateComposer({ voiceModelProgress: Math.round(p) }),
+        onStatus: (s) => {
+          if (gen !== sttGenRef.current) return;
+          controller.updateComposer({ voiceModelStatus: s });
+        },
+        onProgress: (p) => {
+          if (gen !== sttGenRef.current) return;
+          controller.updateComposer({ voiceModelProgress: Math.round(p) });
+        },
         onTranscript: ({ requestId, text, final }) => {
+          if (gen !== sttGenRef.current) return;
+          if (captureSessionIdRef.current !== sessionIdRef.current) return;
           const c = controller.getSnapshot().state.composer;
           if (!final) {
             if (!partialReqIdsRef.current.has(requestId)) return;
@@ -352,15 +408,34 @@ export function VoiceComposer() {
           }
           if (requestId !== pendingFinalRef.current) return;
           pendingFinalRef.current = null;
+          captureSessionIdRef.current = null;
           controller.updateComposer({ draft: joinText(c.draft, text), liveTranscript: '', voiceStatus: 'idle' });
         },
         onError: (message, requestId) => {
+          if (gen !== sttGenRef.current) return;
           if (requestId === undefined) {
-            controller.updateComposer({ voiceError: `Voice model failed to load: ${message}` });
+            tokenRef.current += 1;
+            partialReqIdsRef.current.clear();
+            clearVoiceTimers();
+            pendingFinalRef.current = null;
+            modeRef.current = null;
+            captureSessionIdRef.current = null;
+            void captureRef.current?.dispose();
+            captureRef.current = null;
+            sttRef.current?.dispose();
+            sttRef.current = null;
+            sttGenRef.current += 1;
+            controller.updateComposer({
+              voiceStatus: 'idle',
+              liveTranscript: '',
+              voiceModelStatus: 'error',
+              voiceError: `Voice model failed: ${message}`,
+            });
             return;
           }
           if (requestId !== pendingFinalRef.current) return; // a failed live partial is harmless
           pendingFinalRef.current = null;
+          captureSessionIdRef.current = null;
           controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '', voiceError: `Transcription failed: ${message}` });
         },
       });
@@ -390,6 +465,7 @@ export function VoiceComposer() {
 
   const startListening = async () => {
     const token = ++tokenRef.current;
+    captureSessionIdRef.current = sessionIdRef.current;
     partialReqIdsRef.current.clear();
     clearVoiceTimers();
     modeRef.current = 'pending';
@@ -430,6 +506,7 @@ export function VoiceComposer() {
     if (mode === 'pending') {
       tokenRef.current += 1;
       clearVoiceTimers();
+      captureSessionIdRef.current = null;
       void captureRef.current?.dispose();
       captureRef.current = null;
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
@@ -441,7 +518,8 @@ export function VoiceComposer() {
     if (mode === 'simulated') {
       controller.updateComposer({ voiceStatus: 'transcribing' });
       timersRef.current.finalize = window.setTimeout(() => {
-        if (token !== tokenRef.current) return;
+        if (token !== tokenRef.current || captureSessionIdRef.current !== sessionIdRef.current) return;
+        captureSessionIdRef.current = null;
         const c = controller.getSnapshot().state.composer;
         controller.updateComposer({ draft: joinText(c.draft, DEMO_DICTATION), liveTranscript: '', voiceStatus: 'idle' });
       }, SIM_FINALIZE_MS);
@@ -451,6 +529,7 @@ export function VoiceComposer() {
     const capture = captureRef.current;
     captureRef.current = null;
     if (!capture) {
+      captureSessionIdRef.current = null;
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
       return;
     }
@@ -459,10 +538,17 @@ export function VoiceComposer() {
     if (token !== tokenRef.current) return;
     const stt = sttRef.current;
     if (!stt || audio.length < MIN_FINAL_SAMPLES) {
+      captureSessionIdRef.current = null;
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
       return;
     }
-    pendingFinalRef.current = stt.transcribe(audio, true);
+    const finalReqId = stt.transcribe(audio, true);
+    if (!finalReqId) {
+      captureSessionIdRef.current = null;
+      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
+      return;
+    }
+    pendingFinalRef.current = finalReqId;
   }
 
   const toggleMic = () => {
@@ -478,6 +564,7 @@ export function VoiceComposer() {
       clearVoiceTimers();
       pendingFinalRef.current = null;
       modeRef.current = null;
+      captureSessionIdRef.current = null;
       void captureRef.current?.dispose();
       captureRef.current = null;
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
@@ -488,7 +575,7 @@ export function VoiceComposer() {
 
   const send = () => {
     const text = composer.draft.trim();
-    if (!text || busy) return;
+    if (!session || !text || busy) return;
     if (CARD_ANSWER_WORDS.test(text)) {
       setSentHint(true);
       window.clearTimeout(timersRef.current.hint);
@@ -507,12 +594,13 @@ export function VoiceComposer() {
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Escape' && (busy || composer.draft || composer.voiceError)) {
       e.preventDefault();
       cancel(); // cancels voice input, or clears the draft and any voice error
       return;
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey) return;
     e.preventDefault();
     send();
   };
@@ -530,9 +618,19 @@ export function VoiceComposer() {
   }, []);
 
   const selectVoiceModel = (id: LocalVoiceModelId) => {
+    if (busy) return;
     if (id !== composer.voiceModelId) {
-      controller.updateComposer({ voiceModelId: id, voiceModelProgress: 0, voiceError: undefined });
-      sttRef.current?.init(id);
+      pendingFinalRef.current = null;
+      partialReqIdsRef.current.clear();
+      sttGenRef.current += 1;
+      sttRef.current?.dispose();
+      sttRef.current = null;
+      controller.updateComposer({
+        voiceModelId: id,
+        voiceModelStatus: installed[id] ? 'ready' : 'not-installed',
+        voiceModelProgress: 0,
+        voiceError: undefined,
+      });
     }
     closePopover(true);
   };
@@ -734,7 +832,7 @@ export function VoiceComposer() {
   const placeholder = listening ? 'Listening...' : status === 'transcribing' ? 'Thinking...' : 'Ask me anything...';
   const showCardHint = sentHint || CARD_ANSWER_WORDS.test(composer.draft);
   const attachedIds = new Set(composer.attachments.map((a) => a.id));
-  const canSend = !busy && composer.draft.trim().length > 0;
+  const canSend = Boolean(session) && !busy && composer.draft.trim().length > 0;
 
   return (
     <div
@@ -1042,7 +1140,7 @@ export function VoiceComposer() {
       ) : null}
 
       {open?.id === 'voice' ? (
-        <Popover anchor={open.anchor} title="Local voice model" onClose={closePopover}>
+        <Popover anchor={open.anchor} title={busy ? 'Local voice model (stop recording to switch)' : 'Local voice model'} onClose={closePopover}>
           {LOCAL_VOICE_MODELS.map((m) => {
             const ok = installed[m.id];
             return (
@@ -1052,6 +1150,7 @@ export function VoiceComposer() {
                 className="iv-pop-item"
                 role="menuitemradio"
                 aria-checked={m.id === composer.voiceModelId}
+                disabled={busy}
                 onClick={() => selectVoiceModel(m.id)}
               >
                 <span className="pop-label">{m.label}</span>

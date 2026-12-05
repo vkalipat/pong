@@ -31,7 +31,9 @@ export function CrewsView() {
           <span className="caption-lead">Crews</span>
           <span>·</span>
           <span className="inline-chip">{sessions.length} sessions</span>
-          <span className="inline-chip">PingOne Gate Active</span>
+          <span className="inline-chip" title="Local PingOne Gate simulation; no live CIBA backend connected">
+            PingOne Gate · Local Sim
+          </span>
         </div>
         {vm.telemetry.lastNotice && (
           <div className="tool-row">

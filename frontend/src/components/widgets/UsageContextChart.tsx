@@ -93,6 +93,7 @@ export function UsageContextChart() {
   const sweepRef = useRef<number | null>(null);
   const tweenRef = useRef<{ from: Map<string, number>; start: number } | null>(null);
   const shownTokensRef = useRef<Map<string, number>>(new Map(slices.map((s) => [s.id, s.tokens])));
+  const renderedTokensRef = useRef<Map<string, number>>(new Map(slices.map((s) => [s.id, s.tokens])));
   const hoveredRef = useRef<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -140,6 +141,7 @@ export function UsageContextChart() {
       if (!b || !f) return false;
       const { ctx, width, height } = b;
       const tokens = drawnTokens(now);
+      renderedTokensRef.current = new Map(slices.map((s, i) => [s.id, tokens[i] ?? s.tokens]));
       const drawnTotal = tokens.reduce((a, t) => a + t, 0);
       setShownTotal((prev) => (Math.abs(prev - drawnTotal) < 1 ? prev : drawnTotal));
       const segs = geometry(width, tokens);
@@ -293,15 +295,16 @@ export function UsageContextChart() {
     rafRef.current = requestAnimationFrame(frame);
   }, []);
 
-  // Slices changed (compact or rescan): tween from what was drawn to the new sizes.
+  // Slices changed (compact or rescan): tween from what was actually rendered on the last frame.
   useEffect(() => {
-    const prev = shownTokensRef.current;
-    const changed = slices.some((s) => prev.get(s.id) !== s.tokens);
+    const prevTarget = shownTokensRef.current;
+    const changed = slices.some((s) => prevTarget.get(s.id) !== s.tokens);
     shownTokensRef.current = new Map(slices.map((s) => [s.id, s.tokens]));
     if (changed && !prefersReducedMotion()) {
-      tweenRef.current = { from: prev, start: performance.now() };
+      tweenRef.current = { from: new Map(renderedTokensRef.current), start: performance.now() };
       runLoop();
     } else {
+      tweenRef.current = null;
       draw(performance.now());
     }
   }, [slices, draw, runLoop]);
@@ -364,7 +367,10 @@ export function UsageContextChart() {
   const onBarMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const segs = geometry(rect.width, slices.map((s) => s.tokens));
+    const segs = geometry(
+      rect.width,
+      slices.map((s) => renderedTokensRef.current.get(s.id) ?? s.tokens),
+    );
     const i = segs.findIndex((s) => x >= s.x && x < s.x + s.w);
     const id = i >= 0 ? (slices[i]?.id ?? null) : null;
     if (id !== hovered) setHovered(id);
