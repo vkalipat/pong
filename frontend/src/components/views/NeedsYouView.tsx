@@ -85,44 +85,19 @@ export function NeedsYouView() {
 
   return (
     <div className="conversation">
-      <div className="session-intro">
-        <div className="caption-line">
-          <span className="caption-lead">{session?.name ?? 'No active session'}</span>
-          <span>·</span>
-          <span className="inline-chip">Claude Org · {ROUTE_LABELS[org.route]}</span>
-          <span className="inline-chip">PingOne Gate Active</span>
-          {session && <span className="inline-chip mono">{session.slackHandle}</span>}
+      <div className="tool-row">
+        <div className="tool-row-left">
+          <CheckIcon color="#16a34a" />
+          <span className="tool-row-text">
+            {vm.telemetry.lastNotice ??
+              (session ? `${session.model} · ${session.harnessMode} · ${session.environment}` : 'Select an agent')}
+          </span>
         </div>
-
-        <div className="tool-row">
-          <div className="tool-row-left">
-            <CheckIcon color="#22c55e" />
-            <span className="tool-row-text">
-              {vm.telemetry.lastNotice ??
-                (session ? `${session.model} · ${session.harnessMode} · ${session.environment}` : 'Select a session')}
-            </span>
-          </div>
-          <div className="tool-row-right">
-            <button
-              className="inline-chip"
-              type="button"
-              disabled={busy.has('hijack')}
-              onClick={() => run('hijack', () => controller.triggerHijackDemo())}
-            >
-              Replay Hijack
-            </button>
-            <button
-              className="inline-chip"
-              type="button"
-              disabled={busy.has('bypass')}
-              onClick={() => run('bypass', () => controller.runBypassTests())}
-            >
-              Run Bypass Test
-            </button>
-            <span className={`tool-chip${vm.pendingCount > 0 ? ' waiting' : ''}`}>
-              {vm.pendingCount > 0 ? 'Waiting on you' : 'All clear'}
-            </span>
-          </div>
+        <div className="tool-row-right">
+          <span className="inline-chip">Claude Org · {ROUTE_LABELS[org.route]}</span>
+          <span className={`tool-chip${vm.pendingCount > 0 ? ' waiting' : ''}`}>
+            {vm.pendingCount > 0 ? `${vm.pendingCount} waiting on you` : 'All clear'}
+          </span>
         </div>
       </div>
 

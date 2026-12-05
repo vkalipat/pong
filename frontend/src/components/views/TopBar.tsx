@@ -1,5 +1,8 @@
+import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import type { AnthropicRouteKind, CockpitView } from '../../types/cockpit';
+import { HalftoneSceneChip } from './HalftoneBackdrop';
+import { STATUS_TEXT, StatusIcon, statusGlyph } from './StatusIcon';
 import '../../styles/extensions.css';
 
 export const ROUTE_LABELS: Readonly<Record<AnthropicRouteKind, string>> = {
@@ -31,60 +34,84 @@ export function SlackIcon({ size = 14 }: { size?: number }) {
 }
 
 export interface TopBarProps {
-  readonly onOpenOrgModal: () => void;
   readonly onOpenSlackModal: () => void;
 }
 
-export function TopBar({ onOpenOrgModal, onOpenSlackModal }: TopBarProps) {
+/** Frosted header inside the top of the chat window, modeled on Hoplite's `Running · thread title` strip. */
+export function TopBar({ onOpenSlackModal }: TopBarProps) {
   const { controller, vm } = useCockpit();
-  const org = vm.state.orgConfig;
+  const session = vm.activeSession;
   const active = vm.state.activeView;
+  const [busy, setBusy] = useState<'hijack' | 'bypass' | null>(null);
+
+  const run = async (key: 'hijack' | 'bypass', action: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(key);
+    try {
+      await action();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const status = session?.status ?? 'idle';
+  const glyph = statusGlyph(status);
 
   return (
-    <header className="topbar">
-      <div className="topbar-left">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="11" fill="#ffffff" />
-          <path d="M9 17V7h4.5a3 3 0 0 1 0 6H9" stroke="#030406" strokeWidth="2.2" strokeLinecap="square" strokeLinejoin="miter" />
-        </svg>
-        <span className="wordmark">pong</span>
+    <header className="hl-chat-head">
+      <div className="hl-head-row">
+        <div className="hl-head-left">
+          <span className={`hl-run-pill ${glyph}`}>
+            <StatusIcon status={status} />
+            {STATUS_TEXT[glyph]}
+          </span>
+          <span className="hl-head-name" title={session?.name}>{session?.name ?? 'No agent selected'}</span>
+          {session && (
+            <button className="hl-handle-pill" type="button" title="Slack @ agent bindings" onClick={onOpenSlackModal}>
+              {session.slackHandle}
+            </button>
+          )}
+        </div>
+        <HalftoneSceneChip />
       </div>
 
-      <nav className="topbar-tabs" aria-label="Primary navigation">
-        {TABS.map((tab) => (
+      <div className="hl-head-row">
+        <nav className="hl-tabs" aria-label="Chat views">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              className={`hl-tab${active === tab.id ? ' active' : ''}`}
+              type="button"
+              aria-current={active === tab.id ? 'page' : undefined}
+              onClick={() => controller.setActiveView(tab.id)}
+            >
+              {tab.label}
+              {tab.id === 'needs-you' && (
+                <span className={`hl-tab-badge${vm.pendingCount === 0 ? ' zero' : ''}`}>{vm.pendingCount}</span>
+              )}
+            </button>
+          ))}
+        </nav>
+        <div className="hl-head-right">
           <button
-            key={tab.id}
-            className={`nav-tab${active === tab.id ? ' active' : ''}`}
+            className="hl-ghost-btn danger"
             type="button"
-            aria-current={active === tab.id ? 'page' : undefined}
-            onClick={() => controller.setActiveView(tab.id)}
+            title="Replay the prompt-injection hijack demo"
+            disabled={busy !== null}
+            onClick={() => run('hijack', () => controller.triggerHijackDemo())}
           >
-            {tab.label}
-            {tab.id === 'needs-you' && (
-              <span className="tab-badge" style={vm.pendingCount === 0 ? { opacity: 0.45 } : undefined}>
-                {vm.pendingCount}
-              </span>
-            )}
+            Hijack
           </button>
-        ))}
-      </nav>
-
-      <div className="topbar-right">
-        <button
-          className="org-pill"
-          type="button"
-          title="Connected Anthropic Organization & PingOne Gate"
-          onClick={onOpenOrgModal}
-        >
-          <span className="gate-dot" aria-hidden="true" />
-          <span>Anthropic Org · {org.orgName || 'Not connected'}</span>
-          <span className="route-meta">{ROUTE_LABELS[org.route]} · Gate Active</span>
-        </button>
-
-        <button className="slack-btn" type="button" onClick={onOpenSlackModal}>
-          <SlackIcon />
-          Slack @ Agents
-        </button>
+          <button
+            className="hl-ghost-btn"
+            type="button"
+            title="Run the Gate bypass test suite"
+            disabled={busy !== null}
+            onClick={() => run('bypass', () => controller.runBypassTests())}
+          >
+            Bypass
+          </button>
+        </div>
       </div>
     </header>
   );
