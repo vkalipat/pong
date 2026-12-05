@@ -1,3 +1,4 @@
+// Launch a new Pong agent with a unique landmark dither scene, avatar, model, and focused tools.
 import { useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { useCockpit } from '../../lib/cockpitController';
@@ -5,13 +6,18 @@ import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halfton
 import { avatarTypeForSession, SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS } from '../../lib/orgConfig';
 import type { ClaudeModelId } from '../../types/cockpit';
-import { ModalFrame } from './OrgSetupModal';
+import { ModalFrame } from './SettingsModal';
 import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
 const MAX_NAME = 40;
 
-export function NewAgentModal({ onClose }: { onClose: () => void }) {
+export interface LaunchAgentModalProps {
+  readonly onClose: () => void;
+  readonly onCreated?: (sessionId: string) => void;
+}
+
+export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) {
   const { controller, vm } = useCockpit();
   const { orgConfig, slackWorkspace, backgroundAssignments } = vm.state;
 
@@ -28,7 +34,7 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const custom = name.trim();
-    controller.createAgent({
+    const created = controller.createAgent({
       name: custom || nextScene.title,
       displayTitle: custom || nextScene.title,
       crewTemplate: 'custom',
@@ -37,6 +43,7 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
       allowedTools: selectedTools,
       slackChannels: slackWorkspace.defaultChannels.length ? slackWorkspace.defaultChannels : ['#pong-demo'],
     });
+    onCreated?.(created.id);
     onClose();
   };
 
@@ -113,7 +120,7 @@ export function NewAgentModal({ onClose }: { onClose: () => void }) {
                 theme="dark"
               />
               <div>
-                <div className="field-label">Dither scene</div>
+                <div className="field-label">Scene</div>
                 <div className="strong">{nextScene.title}</div>
               </div>
             </div>

@@ -54,8 +54,11 @@
   --bg-deep-teal: #04151d;
   --ink-primary: var(--ink-1);
 
-  --r-sm: 4px;
-  --r-md: 6px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-box: 16px;
+  --glass-box-border: rgba(255, 255, 255, 0.16);
+  --glass-box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.18), 0 18px 44px rgba(0, 0, 0, 0.28);
 }
 
 *, *::before, *::after {
@@ -115,9 +118,10 @@ input, select, textarea {
   position: relative;
   height: 100vh;
   width: 100vw;
+  padding: 10px;
   overflow: hidden;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 404px;
+  grid-template-columns: 258px minmax(0, 1fr) 416px;
   isolation: isolate;
 }
 
@@ -162,6 +166,14 @@ input, select, textarea {
   height: 100%;
 }
 
+.hl-pane-slot.left:not(.is-collapsed) {
+  padding-right: 10px;
+}
+
+.hl-pane-slot.right:not(.is-collapsed) {
+  padding-left: 10px;
+}
+
 .hl-pane-slot.is-collapsed {
   overflow: visible;
 }
@@ -179,30 +191,30 @@ input, select, textarea {
 }
 
 .hl-splitter.left {
-  right: -5px;
+  right: 0;
 }
 
 .hl-splitter.right {
-  left: -5px;
+  left: 0;
 }
 
 .hl-splitter::before {
   content: "";
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 20px;
+  bottom: 20px;
   left: 50%;
-  width: 1px;
+  width: 2px;
+  border-radius: 2px;
   transform: translateX(-50%);
-  background: var(--line-1);
-  transition: background-color 150ms ease, width 150ms ease;
+  background: transparent;
+  transition: background-color 150ms ease;
 }
 
 .hl-splitter:hover::before,
 .hl-splitter:focus-visible::before,
 .hl-splitter.is-active::before {
-  width: 2px;
-  background: rgba(255, 255, 255, 0.48);
+  background: rgba(255, 255, 255, 0.36);
 }
 
 .hl-splitter:focus-visible {
@@ -244,14 +256,18 @@ input, select, textarea {
 }
 
 .hl-pane-slot.left.is-collapsed .hl-splitter.left {
-  right: -12px;
+  left: -6px;
+  right: auto;
+  width: 16px;
 }
 
 .hl-pane-slot.right.is-collapsed .hl-splitter.right {
-  left: -12px;
+  right: -6px;
+  left: auto;
+  width: 16px;
 }
 
-/* ---------- Left frosted sidebar ---------- */
+/* ---------- Left floating gooey-box frosted sidebar ---------- */
 
 .hl-sidebar {
   position: relative;
@@ -260,8 +276,12 @@ input, select, textarea {
   display: flex;
   flex-direction: column;
   background: var(--glass-rail);
-  backdrop-filter: blur(7px) saturate(125%);
-  -webkit-backdrop-filter: blur(7px) saturate(125%);
+  backdrop-filter: blur(8px) saturate(130%);
+  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  border: 1px solid var(--glass-box-border);
+  border-radius: var(--r-box);
+  box-shadow: var(--glass-box-shadow);
+  overflow: hidden;
   color: var(--ink-1);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.58);
 }
@@ -372,17 +392,17 @@ input, select, textarea {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  padding: 20px 16px 10px;
+  padding: 14px 8px 6px;
 }
 
 .hl-list-heading {
   font-family: var(--font-heading);
-  font-size: var(--text-section);
+  font-size: var(--text-meta);
   font-weight: 500;
-  line-height: var(--leading-section);
-  letter-spacing: var(--track-section);
-  text-wrap: balance;
-  color: var(--ink-1);
+  line-height: var(--leading-meta);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 
 .hl-list-count {
@@ -395,7 +415,7 @@ input, select, textarea {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 10px 16px;
+  padding: 12px 10px 14px;
 }
 
 .hl-agent-liquid {
@@ -403,6 +423,25 @@ input, select, textarea {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.hl-rail-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.hl-overview-row.selected .hl-rail-icon {
+  color: #ffffff;
+  background: rgba(45, 212, 191, 0.22);
+  border-color: rgba(94, 234, 212, 0.42);
 }
 
 /* Niche selected-agent highlight: Liquid moving droplet + subtle micro-dither sheen + 4 corner reticles */
@@ -554,7 +593,8 @@ input, select, textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 14px 16px;
+  padding: 13px 16px;
+  background: rgba(8, 12, 16, 0.36);
   border-top: 1px solid var(--line-soft);
 }
 .hl-user-name {
@@ -614,12 +654,14 @@ input, select, textarea {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 18px 28px 12px;
+  gap: 10px;
+  padding: 14px 20px;
   background: var(--glass-head);
-  backdrop-filter: blur(7px) saturate(125%);
-  -webkit-backdrop-filter: blur(7px) saturate(125%);
-  border-bottom: 1px solid var(--line-1);
+  backdrop-filter: blur(8px) saturate(130%);
+  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  border: 1px solid var(--glass-box-border);
+  border-radius: var(--r-box);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.20);
   color: var(--ink-1);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.52);
 }
@@ -638,6 +680,13 @@ input, select, textarea {
   align-items: center;
   gap: 12px;
   min-width: 0;
+}
+
+.hl-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .hl-head-avatar {
@@ -761,30 +810,41 @@ input, select, textarea {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 28px 32px;
+  padding: 20px 16px 24px;
 }
 
 .hl-chat-composer {
   position: relative;
   z-index: 3;
   flex-shrink: 0;
-  padding: 0 28px 22px;
+  padding: 0 16px 10px;
   color: var(--ink-1);
 }
 
-/* ---------- Right frosted sidebar ---------- */
+/* ---------- Right floating gooey-box frosted sidebar ---------- */
 
 .hl-inspector {
   position: relative;
   min-height: 0;
   height: 100%;
   background: var(--glass-rail);
-  backdrop-filter: blur(7px) saturate(125%);
-  -webkit-backdrop-filter: blur(7px) saturate(125%);
+  backdrop-filter: blur(8px) saturate(130%);
+  -webkit-backdrop-filter: blur(8px) saturate(130%);
+  border: 1px solid var(--glass-box-border);
+  border-radius: var(--r-box);
+  box-shadow: var(--glass-box-shadow);
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
+  overflow: hidden;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.62);
+}
+
+.hl-inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 
 /* Translucent frosted glass layer for single-pill liquid-gooey indicators */
@@ -846,10 +906,15 @@ input, select, textarea {
     height: auto;
     min-height: 100vh;
     overflow: visible;
+    gap: 10px;
     grid-template-columns: 1fr !important;
   }
+  .hl-pane-slot.left:not(.is-collapsed),
+  .hl-pane-slot.right:not(.is-collapsed) {
+    padding: 0;
+  }
   .hl-splitter { display: none; }
-  .hl-sidebar { max-height: 360px; border-bottom: 1px solid var(--line-1); }
+  .hl-sidebar { max-height: 360px; }
   .hl-chat { height: 86vh; }
-  .hl-inspector { height: auto; overflow: visible; border-top: 1px solid var(--line-1); }
+  .hl-inspector { height: auto; overflow: visible; }
 }

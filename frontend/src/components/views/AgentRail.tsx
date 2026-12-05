@@ -1,26 +1,39 @@
+// Left floating frosted navigation rail: central Overview board entry + Agent sessions
+// with moving liquid-gooey selection aura, inline session renaming, and unified Settings footer.
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
-import { SlackIcon } from './TopBar';
+import type { SettingsTabId } from '../modals';
+import { SlackIcon } from './WorkspaceHeader';
 import '../../styles/extensions.css';
 
-export interface SessionSidebarProps {
-  readonly onOpenNewAgent: () => void;
-  readonly onOpenOrgModal: () => void;
-  readonly onOpenSlackModal: () => void;
+export type SurfaceMode = 'overview' | 'agent';
+
+export interface AgentRailProps {
+  readonly surfaceMode: SurfaceMode;
+  readonly onSelectOverview: () => void;
+  readonly onSelectAgent: (sessionId: string) => void;
+  readonly onOpenLaunchAgent: () => void;
+  readonly onOpenSettings: (tab?: SettingsTabId) => void;
 }
 
-export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModal }: SessionSidebarProps) {
+export function AgentRail({
+  surfaceMode,
+  onSelectOverview,
+  onSelectAgent,
+  onOpenLaunchAgent,
+  onOpenSettings,
+}: AgentRailProps) {
   const { controller, vm } = useCockpit();
   const { sessions, activeSessionId, cards, orgConfig } = vm.state;
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
 
-  // Liquid moving-droplet highlight tracking the selected agent row
+  // Liquid moving-droplet highlight tracking Overview or the selected agent row
   const listRef = useRef<HTMLDivElement>(null);
   const [selRect, setSelRect] = useState<{ top: number; height: number } | null>(null);
 
@@ -43,10 +56,12 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
     if (c.status === 'pending') pendingBySession.set(c.sessionId, (pendingBySession.get(c.sessionId) ?? 0) + 1);
   }
 
+  const activeRailKey = surfaceMode === 'overview' ? 'overview' : activeSessionId;
+
   useEffect(() => {
     const container = listRef.current;
     const measure = () => {
-      const row = container?.querySelector<HTMLElement>(`[data-session-id="${activeSessionId}"]`);
+      const row = container?.querySelector<HTMLElement>(`[data-rail-item="${activeRailKey}"]`);
       if (!container || !row) {
         setSelRect(null);
         return;
@@ -61,7 +76,7 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [activeSessionId, visible.length, query, editingId]);
+  }, [activeRailKey, visible.length, query, editingId]);
 
   const beginRename = (id: string, current: string) => {
     setEditingId(id);
@@ -85,11 +100,28 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
   };
 
   const activeBg = vm.activeBackground;
+  const auraStyle = (
+    surfaceMode === 'overview'
+      ? {
+          transform: `translateY(${selRect?.top ?? 0}px)`,
+          height: selRect?.height ?? 0,
+          '--row-sky': '#0b222c',
+          '--row-horizon': '#2dd4bf',
+          '--row-accent': '#5eead4',
+        }
+      : {
+          transform: `translateY(${selRect?.top ?? 0}px)`,
+          height: selRect?.height ?? 0,
+          '--row-sky': activeBg.skyHex,
+          '--row-horizon': activeBg.horizonHex,
+          '--row-accent': activeBg.accentHex,
+        }
+  ) as CSSProperties;
 
   return (
-    <aside className="hl-sidebar" aria-label="Agents">
+    <aside className="hl-sidebar" aria-label="Workspace navigation">
       <div className="hl-sidebar-top">
-        <button className="hl-brand" type="button" onClick={onOpenOrgModal} title="Organization setup">
+        <button className="hl-brand" type="button" onClick={() => onOpenSettings('pingone')} title="Pong Settings">
           <span className="hl-brand-mark" aria-hidden="true">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
               <path d="M8.5 18V6h5a3.5 3.5 0 0 1 0 7h-5" stroke="#fafafa" strokeWidth="2.4" strokeLinecap="square" />
@@ -113,7 +145,7 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
           />
         </label>
 
-        <button className="hl-new-agent" type="button" onClick={onOpenNewAgent} aria-keyshortcuts="c">
+        <button className="hl-new-agent" type="button" onClick={onOpenLaunchAgent} aria-keyshortcuts="c">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14" />
           </svg>
@@ -122,16 +154,11 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
         </button>
       </div>
 
-      <div className="hl-list-label">
-        <h2 className="hl-list-heading">Agents</h2>
-        <span className="hl-list-count">{q ? `${visible.length}/${sessions.length}` : sessions.length}</span>
-      </div>
-
-      <nav className="hl-agent-list" aria-label="Agent sessions">
+      <nav className="hl-agent-list" aria-label="Overview and agent sessions">
         <Liquid
           ref={listRef}
           className="hl-agent-liquid"
-          blur={6}
+          blur={4}
           contrast={22}
           fill="#ffffff"
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
@@ -139,21 +166,9 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
           {selRect && (
             <Liquid.Item
               effect="move"
-              move={{ springiness: 0.52, wobble: 0.45, stretch: 0.34, trail: 0.6 }}
+              move={{ springiness: 0.68, wobble: 0.28, stretch: 0.22, trail: 0.24 }}
             >
-              <div
-                className="hl-agent-aura"
-                style={
-                  {
-                    transform: `translateY(${selRect.top}px)`,
-                    height: selRect.height,
-                    '--row-sky': activeBg.skyHex,
-                    '--row-horizon': activeBg.horizonHex,
-                    '--row-accent': activeBg.accentHex,
-                  } as CSSProperties
-                }
-                aria-hidden="true"
-              >
+              <div className="hl-agent-aura" style={auraStyle} aria-hidden="true">
                 <span className="hl-reticle tl" />
                 <span className="hl-reticle tr" />
                 <span className="hl-reticle bl" />
@@ -162,17 +177,52 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
             </Liquid.Item>
           )}
 
+          {/* Central Overview board entry */}
+          <div
+            data-rail-item="overview"
+            className={`hl-agent-row hl-overview-row${surfaceMode === 'overview' ? ' selected' : ''}`}
+          >
+            <button
+              className="hl-agent-hit"
+              type="button"
+              aria-current={surfaceMode === 'overview' ? 'page' : undefined}
+              onClick={onSelectOverview}
+            >
+              <span className="hl-rail-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+              </span>
+              <span className="hl-agent-name">Overview</span>
+            </button>
+            {vm.pendingCount > 0 && (
+              <div className="hl-agent-right">
+                <span className="hl-needs-badge" title={`${vm.pendingCount} pending approvals`}>
+                  {vm.pendingCount}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="hl-list-label">
+            <h2 className="hl-list-heading">Agents</h2>
+            <span className="hl-list-count">{q ? `${visible.length}/${sessions.length}` : sessions.length}</span>
+          </div>
+
           {visible.map((s) => {
             const bg = getHalftoneByIndex(s.backgroundIndex);
             const title = sessionDisplayTitle(s, bg);
             const pending = pendingBySession.get(s.id) ?? 0;
-            const selected = s.id === activeSessionId;
+            const selected = surfaceMode === 'agent' && s.id === activeSessionId;
             const isEditing = editingId === s.id;
 
             return (
               <div
                 key={s.id}
-                data-session-id={s.id}
+                data-rail-item={s.id}
                 className={`hl-agent-row${selected ? ' selected' : ''}`}
                 style={
                   {
@@ -185,7 +235,7 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
                   className="hl-agent-hit"
                   type="button"
                   aria-current={selected ? 'true' : undefined}
-                  onClick={() => controller.selectSession(s.id)}
+                  onClick={() => onSelectAgent(s.id)}
                   onDoubleClick={() => beginRename(s.id, title)}
                 >
                   <span className="hl-bot-wrap" aria-hidden="true">
@@ -254,12 +304,18 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
           <button
             className="hl-foot-btn"
             type="button"
-            onClick={onOpenOrgModal}
-            title="Organization setup"
+            onClick={() => onOpenSettings('pingone')}
+            title="Pong Settings"
           >
-            Org
+            Settings
           </button>
-          <button className="hl-foot-btn" type="button" onClick={onOpenSlackModal} title="Slack agents" aria-label="Slack agents">
+          <button
+            className="hl-foot-btn"
+            type="button"
+            onClick={() => onOpenSettings('slack')}
+            title="Slack routing"
+            aria-label="Slack routing"
+          >
             <SlackIcon size={12} />
           </button>
         </div>

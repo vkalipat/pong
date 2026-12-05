@@ -14,44 +14,44 @@ import {
   type CockpitController,
 } from './lib/cockpitController';
 import {
-  BrowserPane,
-  CommandTPicker,
-  CrewsView,
-  DiffPane,
-  HalftoneBackdrop,
-  NeedsYouView,
-  SessionSidebar,
-  TerminalPane,
-  TopBar,
-  TrailView,
+  AgentChatView,
+  AgentStatusTicker,
+  AgentRail,
+  GateTerminalPane,
+  LandmarkBackdrop,
+  OverviewBoard,
+  PolicyDiffPane,
+  SignOnPreviewPane,
+  WorkspaceCommandLauncher,
+  WorkspaceHeader,
+  type SurfaceMode,
   type WorkspaceTab,
   type WorkspaceTabKind,
 } from './components/views';
 import {
-  NewAgentModal,
-  OrgSetupModal,
-  SlackAgentsModal,
+  LaunchAgentModal,
+  SettingsModal,
+  type SettingsTabId,
 } from './components/modals';
 import {
-  CallsProgressRail,
-  EffortSlider,
-  UsageContextChart,
-  VoiceComposer,
+  CommandComposer,
+  GateChecksPanel,
+  SessionContextPanel,
 } from './components/widgets';
 
-type ActiveModal = 'org' | 'slack' | 'new-agent' | null;
-type InspectorFilter = 'all' | 'calls' | 'context';
+type TelemetryFilter = 'all' | 'checks' | 'context';
 
-const INSPECTOR_FILTERS: readonly { readonly id: InspectorFilter; readonly label: string }[] = [
+const TELEMETRY_FILTERS: readonly { readonly id: TelemetryFilter; readonly label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'calls', label: 'Calls' },
+  { id: 'checks', label: 'Checks' },
   { id: 'context', label: 'Context' },
 ];
 
-const INITIAL_TABS: readonly WorkspaceTab[] = [{ id: 'tab-agent', kind: 'agent', label: 'Agent' }];
-const LEFT_MIN = 188;
+const INITIAL_TABS: readonly WorkspaceTab[] = [{ id: 'tab-agent', kind: 'agent', label: 'Chat' }];
+const TRAY_PAD = 20; // 10px floating tray padding on left + right
+const LEFT_MIN = 200;
 const LEFT_MAX = 380;
-const RIGHT_MIN = 332;
+const RIGHT_MIN = 344;
 const RIGHT_MAX = 540;
 const CENTER_MIN = 360;
 const NARROW_BP = 900;
@@ -65,21 +65,34 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-function CockpitShell() {
-  const { vm } = useCockpit();
-  const [openModal, setOpenModal] = useState<ActiveModal>(null);
+function PongCockpitShell() {
+  const { controller, vm } = useCockpit();
+  const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>('agent');
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
+  const [launchOpen, setLaunchOpen] = useState(false);
   const [cmdTOpen, setCmdTOpen] = useState(false);
-  const [filter, setFilter] = useState<InspectorFilter>('all');
+  const [filter, setFilter] = useState<TelemetryFilter>('all');
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const prevMsgCountRef = useRef<number>(vm.activeSession?.messages.length ?? 0);
 
-  // Workspace tabs (Command-T adds Agent / Terminal / Diff / Browser)
+  // Scroll the chat stream to the latest query whenever a new message arrives.
+  const activeMsgCount = vm.activeSession?.messages.length ?? 0;
+  useEffect(() => {
+    if (activeMsgCount > prevMsgCountRef.current && surfaceMode === 'agent' && chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+    prevMsgCountRef.current = activeMsgCount;
+  }, [activeMsgCount, surfaceMode]);
+
+  // Workspace panes (Command-T opens Terminal, Policy Diff, Sign-On Preview)
   const [tabs, setTabs] = useState<readonly WorkspaceTab[]>(INITIAL_TABS);
   const [activeTabId, setActiveTabId] = useState<string>('tab-agent');
   const tabSeqRef = useRef(1);
 
-  // Resizable & collapsible left and right frosted sidebars
+  // Resizable & collapsible floating frosted sidebars
   const [viewportW, setViewportW] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
-  const [leftWidth, setLeftWidth] = useState(248);
-  const [rightWidth, setRightWidth] = useState(404);
+  const [leftWidth, setLeftWidth] = useState(258);
+  const [rightWidth, setRightWidth] = useState(416);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [draggingSide, setDraggingSide] = useState<'left' | 'right' | null>(null);
@@ -91,25 +104,25 @@ function CockpitShell() {
   }, []);
 
   const isNarrow = viewportW <= NARROW_BP;
+  const innerW = Math.max(320, viewportW - TRAY_PAD);
   const maxLeftForViewport = Math.max(
     LEFT_MIN,
-    Math.min(LEFT_MAX, viewportW - (rightOpen ? Math.min(rightWidth, RIGHT_MIN) : 0) - CENTER_MIN),
+    Math.min(LEFT_MAX, innerW - (rightOpen ? Math.min(rightWidth, RIGHT_MIN) : 0) - CENTER_MIN),
   );
   const maxRightForViewport = Math.max(
     RIGHT_MIN,
-    Math.min(RIGHT_MAX, viewportW - (leftOpen ? Math.min(leftWidth, LEFT_MIN) : 0) - CENTER_MIN),
+    Math.min(RIGHT_MAX, innerW - (leftOpen ? Math.min(leftWidth, LEFT_MIN) : 0) - CENTER_MIN),
   );
-  // Reserve at least CENTER_MIN px for the center workspace on desktop viewports.
   const effLeft = clamp(leftWidth, LEFT_MIN, maxLeftForViewport);
   const effRight = clamp(
     rightWidth,
     RIGHT_MIN,
-    Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, viewportW - (leftOpen ? effLeft : 0) - CENTER_MIN)),
+    Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, innerW - (leftOpen ? effLeft : 0) - CENTER_MIN)),
   );
   const showLeft = isNarrow || leftOpen;
   const showRight = isNarrow || rightOpen;
 
-  // Liquid moving-droplet pill measurement for inspector filter tabs
+  // Liquid moving-droplet pill measurement for telemetry filter tabs
   const filterWrapRef = useRef<HTMLDivElement>(null);
   const [filterPill, setFilterPill] = useState<{ left: number; top: number; width: number; height: number }>({
     left: 0,
@@ -135,57 +148,75 @@ function CockpitShell() {
     };
   }, [filter, rightWidth, rightOpen]);
 
-  const openOrFocusTab = useCallback((kind: WorkspaceTabKind) => {
-    setCmdTOpen(false);
-    if (kind === 'agent') {
+  const openAgentChat = useCallback(
+    (sessionId: string) => {
+      controller.selectSession(sessionId);
+      setSurfaceMode('agent');
       setActiveTabId('tab-agent');
-      return;
-    }
-    const existing = tabs.find((t) => t.kind === kind);
-    if (existing) {
-      setActiveTabId(existing.id);
-      return;
-    }
-    const nextId = `tab-${kind}-${++tabSeqRef.current}`;
-    const label = kind === 'terminal' ? 'Terminal' : kind === 'diff' ? 'Diff' : 'Browser';
-    setTabs((prev) => [...prev, { id: nextId, kind, label }]);
-    setActiveTabId(nextId);
-  }, [tabs]);
+    },
+    [controller],
+  );
 
-  const closeTab = useCallback((id: string) => {
-    if (id === 'tab-agent') return;
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) {
-        setActiveTabId(next[next.length - 1]?.id ?? 'tab-agent');
+  const openOrFocusTab = useCallback(
+    (kind: WorkspaceTabKind) => {
+      setCmdTOpen(false);
+      setSurfaceMode('agent');
+      if (kind === 'agent') {
+        setActiveTabId('tab-agent');
+        return;
       }
-      return next;
-    });
-  }, [activeTabId]);
+      const existing = tabs.find((t) => t.kind === kind);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+      const nextId = `tab-${kind}-${++tabSeqRef.current}`;
+      const label = kind === 'terminal' ? 'Terminal' : kind === 'diff' ? 'Policy Diff' : 'Sign-On Preview';
+      setTabs((prev) => [...prev, { id: nextId, kind, label }]);
+      setActiveTabId(nextId);
+    },
+    [tabs],
+  );
 
-  // Global shortcuts: Command+T (or Alt+T fallback) opens tab launcher; C opens New Agent.
+  const closeTab = useCallback(
+    (id: string) => {
+      if (id === 'tab-agent') return;
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        if (activeTabId === id) {
+          setActiveTabId(next[next.length - 1]?.id ?? 'tab-agent');
+        }
+        return next;
+      });
+    },
+    [activeTabId],
+  );
+
+  const anyModalOpen = settingsTab !== null || launchOpen;
+
+  // Global shortcuts: Command+T (or Alt+T fallback) opens pane launcher; C opens Launch Agent.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey || e.altKey) && !e.shiftKey && key === 't') {
         if (e.repeat) return;
-        if (openModal) return;
+        if (anyModalOpen) return;
         if (isTypingTarget(e.target) && !cmdTOpen) return;
         e.preventDefault();
         setCmdTOpen((o) => !o);
         return;
       }
-      if (openModal || cmdTOpen) return;
+      if (anyModalOpen || cmdTOpen) return;
       if (key === 'c' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (isTypingTarget(e.target)) return;
         if (document.querySelector('[role="dialog"], [role="menu"]')) return;
         e.preventDefault();
-        setOpenModal('new-agent');
+        setLaunchOpen(true);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [openModal, cmdTOpen]);
+  }, [anyModalOpen, cmdTOpen]);
 
   const startResize = (side: 'left' | 'right') => (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -200,10 +231,10 @@ function CockpitShell() {
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const vw = window.innerWidth;
+      const vw = Math.max(320, window.innerWidth - TRAY_PAD);
       if (side === 'left') {
         const next = startWidth + dx;
-        if (next < 120) {
+        if (next < 126) {
           setLeftOpen(false);
         } else {
           const bound = Math.max(LEFT_MIN, Math.min(LEFT_MAX, vw - (rightOpen ? effRight : 0) - CENTER_MIN));
@@ -212,7 +243,7 @@ function CockpitShell() {
         }
       } else {
         const next = startWidth - dx;
-        if (next < 210) {
+        if (next < 220) {
           setRightOpen(false);
         } else {
           const bound = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, vw - (leftOpen ? effLeft : 0) - CENTER_MIN));
@@ -261,14 +292,16 @@ function CockpitShell() {
       className={`hl-tray${draggingSide ? ' is-resizing' : ''}`}
       style={{ gridTemplateColumns: gridCols }}
     >
-      <HalftoneBackdrop />
+      <LandmarkBackdrop />
 
       <div className={`hl-pane-slot left${showLeft ? '' : ' is-collapsed'}`}>
         {showLeft && (
-          <SessionSidebar
-            onOpenNewAgent={() => setOpenModal('new-agent')}
-            onOpenOrgModal={() => setOpenModal('org')}
-            onOpenSlackModal={() => setOpenModal('slack')}
+          <AgentRail
+            surfaceMode={surfaceMode}
+            onSelectOverview={() => setSurfaceMode('overview')}
+            onSelectAgent={openAgentChat}
+            onOpenLaunchAgent={() => setLaunchOpen(true)}
+            onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)}
           />
         )}
         <div
@@ -276,7 +309,7 @@ function CockpitShell() {
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize agents panel"
+          aria-label="Resize navigation panel"
           aria-valuemin={LEFT_MIN}
           aria-valuemax={maxLeftForViewport}
           aria-valuenow={leftOpen ? effLeft : 0}
@@ -287,8 +320,8 @@ function CockpitShell() {
           <button
             type="button"
             className={`hl-edge-toggle${leftOpen ? '' : ' is-closed'}`}
-            aria-label={leftOpen ? 'Close agents panel' : 'Open agents panel'}
-            title={leftOpen ? 'Close agents panel' : 'Open agents panel'}
+            aria-label={leftOpen ? 'Close navigation panel' : 'Open navigation panel'}
+            title={leftOpen ? 'Close navigation panel' : 'Open navigation panel'}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setLeftOpen((o) => !o)}
           >
@@ -299,33 +332,38 @@ function CockpitShell() {
         </div>
       </div>
 
-      <main className="hl-chat" aria-label="Active agent workspace">
-        <TopBar
-          tabs={tabs}
-          activeTabId={activeTab.id}
-          onSelectTab={setActiveTabId}
-          onCloseTab={closeTab}
-          onOpenCommandT={() => setCmdTOpen(true)}
-        />
-        <div className="hl-chat-scroll">
-          <div className="hl-pane-wrap" hidden={activeTab.kind !== 'agent'}>
-            {vm.state.activeView === 'needs-you' && <NeedsYouView />}
-            {vm.state.activeView === 'crews' && <CrewsView />}
-            {vm.state.activeView === 'trail' && <TrailView />}
-          </div>
-          {tabs
-            .filter((t) => t.kind !== 'agent')
-            .map((t) => (
-              <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
-                {t.kind === 'terminal' && <TerminalPane />}
-                {t.kind === 'diff' && <DiffPane />}
-                {t.kind === 'browser' && <BrowserPane />}
+      <main className="hl-chat" aria-label={surfaceMode === 'overview' ? 'Pong Overview' : 'Active agent workspace'}>
+        {surfaceMode === 'overview' ? (
+          <OverviewBoard onOpenAgentChat={openAgentChat} />
+        ) : (
+          <>
+            <WorkspaceHeader
+              tabs={tabs}
+              activeTabId={activeTab.id}
+              onSelectTab={setActiveTabId}
+              onCloseTab={closeTab}
+              onOpenCommandT={() => setCmdTOpen(true)}
+            />
+            <div ref={chatScrollRef} className="hl-chat-scroll">
+              <div className="hl-pane-wrap" hidden={activeTab.kind !== 'agent'}>
+                <AgentChatView />
               </div>
-            ))}
-        </div>
-        <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
-          <VoiceComposer onOpenOrgModal={() => setOpenModal('org')} />
-        </div>
+              {tabs
+                .filter((t) => t.kind !== 'agent')
+                .map((t) => (
+                  <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
+                    {t.kind === 'terminal' && <GateTerminalPane />}
+                    {t.kind === 'diff' && <PolicyDiffPane />}
+                    {t.kind === 'browser' && <SignOnPreviewPane />}
+                  </div>
+                ))}
+            </div>
+            <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
+              <AgentStatusTicker />
+              <CommandComposer onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)} />
+            </div>
+          </>
+        )}
       </main>
 
       <div className={`hl-pane-slot right${showRight ? '' : ' is-collapsed'}`}>
@@ -334,7 +372,7 @@ function CockpitShell() {
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize activity panel"
+          aria-label="Resize telemetry panel"
           aria-valuemin={RIGHT_MIN}
           aria-valuemax={maxRightForViewport}
           aria-valuenow={rightOpen ? effRight : 0}
@@ -345,8 +383,8 @@ function CockpitShell() {
           <button
             type="button"
             className={`hl-edge-toggle${rightOpen ? '' : ' is-closed'}`}
-            aria-label={rightOpen ? 'Close activity panel' : 'Open activity panel'}
-            title={rightOpen ? 'Close activity panel' : 'Open activity panel'}
+            aria-label={rightOpen ? 'Close telemetry panel' : 'Open telemetry panel'}
+            title={rightOpen ? 'Close telemetry panel' : 'Open telemetry panel'}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setRightOpen((o) => !o)}
           >
@@ -357,9 +395,9 @@ function CockpitShell() {
         </div>
 
         {showRight && (
-          <aside className="hl-inspector" aria-label="Activity">
+          <aside className="hl-inspector" aria-label="Gate Telemetry">
             <div className="hl-inspector-head">
-              <h2 className="hl-inspector-title">Activity</h2>
+              <h2 className="hl-inspector-title">Gate Telemetry</h2>
               <Liquid
                 ref={filterWrapRef}
                 className="hl-goo-tabs"
@@ -368,7 +406,7 @@ function CockpitShell() {
                 fill="#ffffff"
                 shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
                 role="group"
-                aria-label="Filter activity panels"
+                aria-label="Filter telemetry panels"
               >
                 {filterPill.width > 0 && (
                   <Liquid.Item
@@ -386,7 +424,7 @@ function CockpitShell() {
                     />
                   </Liquid.Item>
                 )}
-                {INSPECTOR_FILTERS.map((f) => (
+                {TELEMETRY_FILTERS.map((f) => (
                   <button
                     key={f.id}
                     type="button"
@@ -400,17 +438,25 @@ function CockpitShell() {
                 ))}
               </Liquid>
             </div>
-            {filter !== 'context' && <CallsProgressRail />}
-            {filter !== 'calls' && <UsageContextChart />}
-            {filter !== 'calls' && <EffortSlider />}
+            <div className="hl-inspector-body">
+              {filter !== 'context' && <GateChecksPanel />}
+              {filter !== 'checks' && <SessionContextPanel />}
+            </div>
           </aside>
         )}
       </div>
 
-      {cmdTOpen && <CommandTPicker onPick={openOrFocusTab} onClose={() => setCmdTOpen(false)} />}
-      {openModal === 'org' && <OrgSetupModal onClose={() => setOpenModal(null)} />}
-      {openModal === 'slack' && <SlackAgentsModal onClose={() => setOpenModal(null)} />}
-      {openModal === 'new-agent' && <NewAgentModal onClose={() => setOpenModal(null)} />}
+      {cmdTOpen && <WorkspaceCommandLauncher onPick={openOrFocusTab} onClose={() => setCmdTOpen(false)} />}
+      {settingsTab !== null && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
+      {launchOpen && (
+        <LaunchAgentModal
+          onClose={() => setLaunchOpen(false)}
+          onCreated={() => {
+            setSurfaceMode('agent');
+            setActiveTabId('tab-agent');
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -437,7 +483,7 @@ export function App() {
 
   return (
     <CockpitControllerContext.Provider value={controller}>
-      <CockpitShell />
+      <PongCockpitShell />
     </CockpitControllerContext.Provider>
   );
 }

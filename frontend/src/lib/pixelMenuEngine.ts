@@ -299,8 +299,8 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     }
   }
 
-  // 5. Labels & headings
-  const textEls = menuEl.querySelectorAll<HTMLElement>('.pop-label, .panel-title-wrap, .mono-val');
+  // 5. Labels, headings, and effort slider elements
+  const textEls = menuEl.querySelectorAll<HTMLElement>('.pop-label, .panel-title-wrap, .mono-val, .gb-title, .gb-ends span, .gb-rec span');
   for (const el of textEls) {
     const text = el.textContent?.trim();
     if (!text) continue;
@@ -316,6 +316,28 @@ export function captureMenuToHiddenCanvas(menuEl: HTMLElement): MenuSnapshot | n
     ctx.textBaseline = 'middle';
     ctx.fillText(text, r.left - menuRect.left, r.top - menuRect.top + r.height / 2);
     ctx.restore();
+  }
+
+  // 5b. Reasoning effort slider track (when hosted inside Effort popover)
+  for (const track of menuEl.querySelectorAll<HTMLElement>('.gb-track')) {
+    const r = track.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || r.bottom < menuRect.top || r.top > menuRect.bottom) continue;
+    const tx = r.left - menuRect.left;
+    const ty = r.top - menuRect.top;
+    ctx.save();
+    drawRoundedRectPath(ctx, tx, ty, r.width, r.height, 6);
+    ctx.fillStyle = 'rgba(8, 11, 15, 0.72)';
+    ctx.fill();
+    ctx.clip();
+    const fillCanvas = track.querySelector<HTMLCanvasElement>('.gb-fill');
+    if (fillCanvas && fillCanvas.width > 0 && fillCanvas.height > 0) {
+      ctx.drawImage(fillCanvas, tx, ty, r.width, r.height);
+    }
+    ctx.restore();
+    drawRoundedRectPath(ctx, tx + 0.5, ty + 0.5, r.width - 1, r.height - 1, 6);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
   }
 
   // 6. Toggle switches

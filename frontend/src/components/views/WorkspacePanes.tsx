@@ -1,3 +1,4 @@
+// Command-T workspace panes for Pong: GateTerminalPane, PolicyDiffPane, and SignOnPreviewPane.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { sessionDisplayTitle } from '../../lib/agentAvatars';
@@ -12,19 +13,19 @@ export interface WorkspaceTab {
 }
 
 const PICKER_ITEMS: readonly { readonly kind: WorkspaceTabKind; readonly label: string; readonly keyHint: string }[] = [
-  { kind: 'agent', label: 'Agent', keyHint: '1' },
+  { kind: 'agent', label: 'Chat', keyHint: '1' },
   { kind: 'terminal', label: 'Terminal', keyHint: '2' },
-  { kind: 'diff', label: 'Diff', keyHint: '3' },
-  { kind: 'browser', label: 'Browser', keyHint: '4' },
+  { kind: 'diff', label: 'Policy Diff', keyHint: '3' },
+  { kind: 'browser', label: 'Sign-On Preview', keyHint: '4' },
 ];
 
-export interface CommandTPickerProps {
+export interface WorkspaceCommandLauncherProps {
   readonly onPick: (kind: WorkspaceTabKind) => void;
   readonly onClose: () => void;
 }
 
-/** Minimal Command-T launcher for Agent, Terminal, Diff, and Browser panes. */
-export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
+/** Command-T launcher for Chat, Terminal, Policy Diff, and Sign-On Preview panes. */
+export function WorkspaceCommandLauncher({ onPick, onClose }: WorkspaceCommandLauncherProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -94,10 +95,10 @@ export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
         className="cmdt-panel"
         role="dialog"
         aria-modal="true"
-        aria-label="Open workspace tab"
+        aria-label="Open workspace pane"
       >
         <div className="cmdt-head">
-          <span className="cmdt-title">New tab</span>
+          <span className="cmdt-title">Open pane</span>
           <span className="cmdt-hint">⌘T</span>
         </div>
         <div className="cmdt-grid">
@@ -162,7 +163,7 @@ export function TabKindIcon({ kind }: { kind: WorkspaceTabKind }) {
 }
 
 // ---------------------------------------------------------------------------
-// Terminal pane
+// Gate Terminal pane
 // ---------------------------------------------------------------------------
 
 interface TermLine {
@@ -171,7 +172,7 @@ interface TermLine {
   readonly text: string;
 }
 
-export function TerminalPane() {
+export function GateTerminalPane() {
   const { vm } = useCockpit();
   const session = vm.activeSession;
   const title = session ? sessionDisplayTitle(session, vm.activeBackground) : 'pong';
@@ -274,7 +275,7 @@ export function TerminalPane() {
   };
 
   return (
-    <section className="pane-surface pane-terminal" aria-label="Workspace terminal">
+    <section className="pane-surface pane-terminal" aria-label="Gate terminal">
       <div className="term-output">
         {lines.map((l) => (
           <div key={l.id} className={`term-line ${l.kind}`}>
@@ -301,7 +302,7 @@ export function TerminalPane() {
 }
 
 // ---------------------------------------------------------------------------
-// Diff pane
+// Policy Diff pane
 // ---------------------------------------------------------------------------
 
 interface DiffFile {
@@ -344,12 +345,12 @@ const DIFF_FILES: readonly DiffFile[] = [
   },
 ];
 
-export function DiffPane() {
+export function PolicyDiffPane() {
   const [fileIdx, setFileIdx] = useState(0);
   const active = DIFF_FILES[fileIdx] ?? DIFF_FILES[0]!;
 
   return (
-    <section className="pane-surface pane-diff" aria-label="Workspace diff">
+    <section className="pane-surface pane-diff" aria-label="PingOne policy diff">
       <div className="diff-files">
         {DIFF_FILES.map((f, i) => (
           <button
@@ -380,10 +381,10 @@ export function DiffPane() {
 }
 
 // ---------------------------------------------------------------------------
-// Browser pane
+// Sign-On Preview pane
 // ---------------------------------------------------------------------------
 
-export function BrowserPane() {
+export function SignOnPreviewPane() {
   const { vm } = useCockpit();
   const sessionId = vm.activeSession?.id ?? 'default';
   const env = vm.activeSession?.environment ?? 'bank-demo';
@@ -428,14 +429,14 @@ export function BrowserPane() {
   };
 
   return (
-    <section className="pane-surface pane-browser" aria-label="Workspace browser">
+    <section className="pane-surface pane-browser" aria-label="PingOne sign-on preview">
       <form className="browser-bar" onSubmit={navigate}>
         <input
           className="browser-url"
           type="text"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
-          aria-label="Browser URL"
+          aria-label="Preview URL"
         />
         <button className="compact-btn" type="submit">Go</button>
       </form>
@@ -469,7 +470,7 @@ export function BrowserPane() {
         <iframe
           className="browser-frame"
           src={activeUrl}
-          title="Workspace browser preview"
+          title="PingOne sign-on preview"
           sandbox="allow-scripts allow-forms"
         />
       )}

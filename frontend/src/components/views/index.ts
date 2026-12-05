@@ -1,15 +1,23 @@
-export { HalftoneBackdrop, HalftoneSceneChip, sceneLabel } from './HalftoneBackdrop';
-export { TopBar, SlackIcon, ROUTE_LABELS, type TopBarProps } from './TopBar';
-export { SessionSidebar, type SessionSidebarProps } from './SessionSidebar';
-export { NeedsYouView } from './NeedsYouView';
-export { CrewsView } from './CrewsView';
-export { TrailView } from './TrailView';
+export { LandmarkBackdrop, LandmarkScenePicker, sceneLabel } from './LandmarkBackdrop';
+export { WorkspaceHeader, SlackIcon, ROUTE_LABELS, type WorkspaceHeaderProps } from './WorkspaceHeader';
+export { AgentRail, type AgentRailProps, type SurfaceMode } from './AgentRail';
 export {
-  BrowserPane,
-  CommandTPicker,
-  DiffPane,
+  AgentChatView,
+  AgentStatusTicker,
+  DecisionAskCard,
+  StepUpApprovalCard,
+  sortDecisionCards,
+  useLiveClock,
+} from './AgentChatView';
+export { OverviewBoard, type OverviewBoardProps, type OverviewSectionId } from './OverviewBoard';
+export { AuditTrailView } from './AuditTrailView';
+export {
+  GateTerminalPane,
+  PolicyDiffPane,
+  SignOnPreviewPane,
   TabKindIcon,
-  TerminalPane,
+  WorkspaceCommandLauncher,
+  type WorkspaceCommandLauncherProps,
   type WorkspaceTab,
   type WorkspaceTabKind,
 } from './WorkspacePanes';

@@ -1,5 +1,6 @@
-// Minimal voice composer powered by voice-glow (VoiceBeam + useMicrophone),
-// thinking-orbs (ThinkingOrb), liquid-gooey (Liquid), and local open-source Moonshine STT.
+// Pong CommandComposer powered by voice-glow (VoiceBeam + useMicrophone),
+// thinking-orbs (ThinkingOrb), 4px PixelGridPopover dropdowns, inline ReasoningEffortControl,
+// and local open-source Moonshine STT.
 import {
   useCallback,
   useEffect,
@@ -12,6 +13,7 @@ import {
 import { VoiceBeam, useMicrophone, type VoiceBeamMotion } from 'voice-glow';
 import { ThinkingOrb } from 'thinking-orbs';
 import { PixelGridPopover } from './PixelGridPopover';
+import { ReasoningEffortControl } from './ReasoningEffortControl';
 import { useCockpit } from '../../lib/cockpitController';
 import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import {
@@ -20,14 +22,15 @@ import {
   LOCAL_VOICE_MODELS,
   type SttController,
 } from '../../lib/localSttClient';
-import { CLAUDE_MODELS } from '../../lib/orgConfig';
+import { CLAUDE_MODELS, THINKING_EFFORTS } from '../../lib/orgConfig';
 import {
   generateSimulatedSpeechFrame,
   VoiceAudioCapture,
 } from '../../lib/voiceEngine';
 import type { ComposerAttachment } from '../../types/cockpit';
+import type { SettingsTabId } from '../modals';
 
-type PopoverId = 'attach' | 'model' | 'tools';
+type PopoverId = 'attach' | 'model' | 'effort' | 'tools';
 type CaptureMode = 'pending' | 'live' | 'simulated' | null;
 
 const DEMO_DICTATION =
@@ -82,14 +85,15 @@ const CheckIcon = () => (
 const POPOVER_LABELS: Readonly<Record<PopoverId, string>> = {
   attach: 'Attach',
   model: 'Model',
+  effort: 'Reasoning effort',
   tools: 'Tools',
 };
 
-export interface VoiceComposerProps {
-  readonly onOpenOrgModal?: () => void;
+export interface CommandComposerProps {
+  readonly onOpenSettings?: (tab?: SettingsTabId) => void;
 }
 
-export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
+export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
   const { controller, vm } = useCockpit();
   const { composer, orgConfig } = vm.state;
   const session = vm.activeSession;
@@ -98,7 +102,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   const transcribing = status === 'transcribing';
   const busy = listening || transcribing;
 
-  // Libraries.dev voice-glow microphone hook
   const mic = useMicrophone();
 
   const [open, setOpen] = useState<{ id: PopoverId; anchor: HTMLElement } | null>(null);
@@ -307,7 +310,6 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   };
 
   const startListening = async () => {
-    // Only allow one outstanding microphone acquisition so stale resolves cannot overwrite a newer stream.
     if (micPendingRef.current || modeRef.current !== null) return;
     const token = ++tokenRef.current;
     captureSessionIdRef.current = sessionIdRef.current;
@@ -504,6 +506,10 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   };
 
   const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
+  const effortId = session?.thinkingEffort ?? 'medium';
+  const effortIndex = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === effortId));
+  const effortSpec = THINKING_EFFORTS[effortIndex] ?? THINKING_EFFORTS[2]!;
+
   // Show only user-imported custom MCP servers here (PingOne is already a first-class tool above).
   const customMcpServers = orgConfig.importedSetup.mcpServers.filter(
     (s) => s.id !== 'mcp-pong-gate' && s.id !== 'mcp-pingone' && s.name.toLowerCase() !== 'pingone',
@@ -637,6 +643,21 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
             <button
               className="iv-link-btn"
               type="button"
+              aria-haspopup="dialog"
+              aria-expanded={open?.id === 'effort'}
+              aria-label={`Reasoning effort: ${effortSpec.label}`}
+              title={`Effort: ${effortSpec.label}`}
+              disabled={!session}
+              onClick={togglePopover('effort')}
+            >
+              <span className="iv-effort-dot" data-level={effortIndex} aria-hidden="true" />
+              <span>{effortSpec.label}</span>
+              <ChevronIcon />
+            </button>
+
+            <button
+              className="iv-link-btn"
+              type="button"
               aria-haspopup="menu"
               aria-expanded={open?.id === 'tools'}
               disabled={!session}
@@ -702,6 +723,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
           anchor={open?.anchor ?? null}
           menuKey={open?.id ?? 'closed'}
           label={open ? POPOVER_LABELS[open.id] : 'Menu'}
+          role={open?.id === 'effort' ? 'dialog' : 'menu'}
+          className={open?.id === 'effort' ? 'iv-pop iv-pop-effort' : 'iv-pop'}
           clearanceSelector=".iv-composer"
           onClose={closePopover}
         >
@@ -758,6 +781,8 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
               ))}
             </>
           )}
+
+          {open?.id === 'effort' && session && <ReasoningEffortControl compact />}
 
           {open?.id === 'tools' && session && (
             <>
@@ -820,7 +845,7 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                 </>
               )}
 
-              {onOpenOrgModal && (
+              {onOpenSettings && (
                 <>
                   <div className="iv-pop-sep" />
                   <button
@@ -829,7 +854,7 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                     role="menuitem"
                     onClick={() => {
                       closePopover(false);
-                      onOpenOrgModal();
+                      onOpenSettings('mcp');
                     }}
                   >
                     <span className="pop-label">Add MCP…</span>

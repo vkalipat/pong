@@ -1,7 +1,7 @@
 import '../../styles/widgets.css';
 
-export { VoiceComposer } from './VoiceComposer';
-export { CallsProgressRail } from './CallsProgressRail';
-export { UsageContextChart } from './UsageContextChart';
-export { EffortSlider } from './EffortSlider';
+export { CommandComposer, type CommandComposerProps } from './CommandComposer';
+export { GateChecksPanel } from './GateChecksPanel';
+export { SessionContextPanel } from './SessionContextPanel';
+export { ReasoningEffortControl, type ReasoningEffortControlProps } from './ReasoningEffortControl';
 export { PixelGridPopover, PixelSelect } from './PixelGridPopover';

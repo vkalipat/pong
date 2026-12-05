@@ -1,11 +1,5 @@
-// Exact recreation of Inspora `tests-visualised` full 4-phase animation:
-// Phase 1 (Running): live white throughput curve drawing left-to-right with halftone dot fill,
-//   glowing red vertical failure stems + square caps, and 6 uneven capsule rows filling live.
-// Phase 2 (Fixing): Run 1 compresses to the left while the dotted repair zone slides open on the right
-//   with pencil icon, "reading the failures..." -> "policies/signon.tf +6 -2", and passing rows dim.
-// Phase 3 (Rerunning): Rerun lane opens on the far right; each red tick flips emerald leaving a red
-//   underline failure-history mark while glowing green vertical stems spike in the rerun lane.
-// Phase 4 (Passed): emerald checkmark icon, all 6 rows brighten to green, click icon to replay.
+// Live 4-phase PingOne Gate policy check throughput graph & capsule rows:
+// Running gate checks -> Fixing 3 policy checks -> Rerunning -> All gate checks passed.
 import { useEffect, useRef, useState } from 'react';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
@@ -14,7 +8,7 @@ interface TrackSpec {
   readonly id: string;
   readonly name: string;
   readonly count: number;
-  readonly startT: number; // 0..1 of Phase 1
+  readonly startT: number;
   readonly endT: number;
   readonly durationSec: number;
   readonly failIndices: readonly number[];
@@ -29,9 +23,8 @@ const TRACK_SPECS: readonly TrackSpec[] = [
   { id: 'audit', name: 'audit-trail.ts', count: 15, startT: 0.50, endT: 0.98, durationSec: 6.1, failIndices: [] },
 ];
 
-const TOTAL_CALLS = TRACK_SPECS.reduce((sum, t) => sum + t.count, 0);
+const TOTAL_CHECKS = TRACK_SPECS.reduce((sum, t) => sum + t.count, 0);
 
-// Deterministic throughput curve matching the organic jagged peaks in inspora-tests-visualised.mp4
 const CURVE_SAMPLES = [
   0, 0, 0, 0, 0.02, 0.36, 0.44, 0.42, 0.34, 0.45, 0.5, 0.42, 0.52, 0.48, 0.78, 0.62,
   0.34, 0.28, 0.54, 0.36, 0.24, 0.44, 0.38, 0.48, 0.3, 0.12, 0.14, 0.32, 0.35, 0.38,
@@ -39,14 +32,12 @@ const CURVE_SAMPLES = [
   0.18, 0.08, 0.04, 0.02, 0.16, 0.22, 0.06, 0.03, 0.16, 0.14, 0.02,
 ];
 
-// Normalized X positions in Run 1 where the 3 red stems fire (aligned with signon-policy fail ticks)
 const RED_STEM_X = [0.35, 0.41, 0.50];
 
-// Cycle timing in milliseconds
-const PHASE1_END = 6200; // Running calls (0..6.2s)
-const PHASE2_END = 9000; // Fixing failures (6.2..9.0s)
-const PHASE3_END = 10900; // Rerunning 3 calls (9.0..10.9s)
-const CYCLE_HOLD = 17500; // Hold "All calls passed" before looping cleanly
+const PHASE1_END = 6200;
+const PHASE2_END = 9000;
+const PHASE3_END = 10900;
+const CYCLE_HOLD = 17500;
 
 type Phase = 'running' | 'fixing' | 'rerunning' | 'passed' | 'blocked';
 
@@ -74,13 +65,13 @@ function fitCanvas(canvas: HTMLCanvasElement) {
 
 interface GraphFrame {
   readonly phase: Phase;
-  readonly run1Progress: number; // 0..1 how far curve has drawn in Phase 1
-  readonly run1WidthFrac: number; // 1.0 -> 0.56 during fix/rerun
+  readonly run1Progress: number;
+  readonly run1WidthFrac: number;
   readonly repairStartFrac: number;
   readonly repairEndFrac: number;
-  readonly rerunProgress: number; // 0..1 during Phase 3
-  readonly rerunStemsShown: number; // 0..3
-  readonly redStemsShown: number; // 0..3
+  readonly rerunProgress: number;
+  readonly rerunStemsShown: number;
+  readonly redStemsShown: number;
 }
 
 function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
@@ -112,7 +103,7 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
   }
   if (ms < PHASE2_END) {
     const k = easeOutCubic((ms - PHASE1_END) / 650);
-    const run1W = 1 - k * 0.46; // compresses smoothly to 54%
+    const run1W = 1 - k * 0.46;
     return {
       phase: 'fixing',
       run1Progress: 1,
@@ -127,8 +118,8 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
   if (ms < PHASE3_END) {
     const p3 = (ms - PHASE2_END) / (PHASE3_END - PHASE2_END);
     const openK = easeOutCubic(Math.min(1, p3 / 0.25));
-    const run1W = 0.54 - openK * 0.04; // 50%
-    const repairEnd = 1 - openK * 0.14; // 86%
+    const run1W = 0.54 - openK * 0.04;
+    const repairEnd = 1 - openK * 0.14;
     const rerunStemsShown = p3 >= 0.85 ? 3 : p3 >= 0.55 ? 2 : p3 >= 0.28 ? 1 : 0;
     return {
       phase: 'rerunning',
@@ -153,7 +144,7 @@ function computeGraphFrame(ms: number, blocked: boolean): GraphFrame {
   };
 }
 
-function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
+function drawChecksGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
   const fit = fitCanvas(canvas);
   if (!fit) return;
   const { ctx, width, height } = fit;
@@ -162,7 +153,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
   const run1Right = Math.max(24, width * gf.run1WidthFrac);
   const drawRight = run1Right * gf.run1Progress;
 
-  // Build visible curve points for Run 1
   const maxSample = Math.max(1, Math.floor((CURVE_SAMPLES.length - 1) * gf.run1Progress));
   const xy: [number, number][] = [];
   for (let i = 0; i <= maxSample; i += 1) {
@@ -171,7 +161,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     const y = base - CURVE_SAMPLES[i]! * (base - top);
     xy.push([x, y]);
   }
-  // Interpolate exact leading head point for buttery 60fps progression
   if (gf.run1Progress < 1 && maxSample < CURVE_SAMPLES.length - 1) {
     const exact = gf.run1Progress * (CURVE_SAMPLES.length - 1);
     const frac = exact - maxSample;
@@ -192,7 +181,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     ctx.lineTo(last[0], last[1]);
   };
 
-  // Halftone dot area fill + vertical glow gradient clipped under Run 1 curve
   if (xy.length > 1) {
     ctx.save();
     ctx.beginPath();
@@ -213,7 +201,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     }
     ctx.restore();
 
-    // Glowing white curve stroke
     ctx.save();
     ctx.beginPath();
     tracePath();
@@ -227,11 +214,9 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     ctx.restore();
   }
 
-  // Baseline running across completed span
   ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
   ctx.fillRect(0, base, gf.phase === 'running' ? drawRight : width, 1);
 
-  // Bright live white head dot during Phase 1
   if (gf.phase === 'running' && xy.length > 0) {
     const [hx, hy] = xy[xy.length - 1]!;
     ctx.save();
@@ -244,7 +229,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     ctx.restore();
   }
 
-  // Glowing red vertical failure stems with crisp 3px square caps (exactly matching frame-05..13)
   for (let i = 0; i < gf.redStemsShown; i += 1) {
     const x = Math.round(RED_STEM_X[i]! * run1Right) + 0.5;
     ctx.save();
@@ -261,14 +245,12 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     ctx.restore();
   }
 
-  // Phase 3 & 4: Rerun lane on far right with glowing emerald vertical stems + tiny white spike
   if (gf.rerunStemsShown > 0 && gf.repairEndFrac < 0.98) {
     const laneLeft = width * gf.repairEndFrac + 6;
     const laneRight = width - 4;
     const laneCenter = (laneLeft + laneRight) / 2;
     const spacing = Math.min(4.5, Math.max(2.5, (laneRight - laneLeft) / 6));
 
-    // Tiny white rerun throughput spike at bottom of lane
     const spikeH = 14 + gf.rerunStemsShown * 4;
     ctx.save();
     ctx.beginPath();
@@ -282,7 +264,6 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
     ctx.stroke();
     ctx.restore();
 
-    // Glowing emerald vertical stems with bright green top cap
     for (let i = 0; i < gf.rerunStemsShown; i += 1) {
       const offset = (i - (gf.rerunStemsShown - 1) / 2) * spacing;
       const x = Math.round(laneCenter + offset) + 0.5;
@@ -302,7 +283,7 @@ function drawCallsGraph(canvas: HTMLCanvasElement, gf: GraphFrame): void {
   }
 }
 
-export function CallsProgressRail() {
+export function GateChecksPanel() {
   const { vm } = useCockpit();
   const activeSessionId = vm.state.activeSessionId;
   const repairBanner = vm.telemetry.repairBanner;
@@ -327,7 +308,6 @@ export function CallsProgressRail() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Restart the cycle cleanly when switching agents or when a Gate trigger fires
   useEffect(() => {
     setCycleKey((k) => k + 1);
   }, [activeSessionId, repairBanner]);
@@ -338,7 +318,7 @@ export function CallsProgressRail() {
       elapsedMsRef.current = staticMs;
       setElapsedMs(staticMs);
       if (canvasRef.current) {
-        drawCallsGraph(canvasRef.current, computeGraphFrame(staticMs, isBlocked));
+        drawChecksGraph(canvasRef.current, computeGraphFrame(staticMs, isBlocked));
       }
       return;
     }
@@ -349,7 +329,7 @@ export function CallsProgressRail() {
       elapsedMsRef.current = ms;
       setElapsedMs(ms);
       if (canvasRef.current) {
-        drawCallsGraph(canvasRef.current, computeGraphFrame(ms, false));
+        drawChecksGraph(canvasRef.current, computeGraphFrame(ms, false));
       }
       raf = requestAnimationFrame(tick);
     };
@@ -357,11 +337,10 @@ export function CallsProgressRail() {
     return () => cancelAnimationFrame(raf);
   }, [reduced, cycleKey, isBlocked]);
 
-  // Repaint on container resize without tearing down the observer every frame
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const paint = () => drawCallsGraph(canvas, computeGraphFrame(elapsedMsRef.current, blockedRef.current));
+    const paint = () => drawChecksGraph(canvas, computeGraphFrame(elapsedMsRef.current, blockedRef.current));
     paint();
     const ro = new ResizeObserver(paint);
     ro.observe(canvas);
@@ -372,10 +351,9 @@ export function CallsProgressRail() {
   const phase = gf.phase;
   const phase1P = gf.run1Progress;
 
-  // Derive exact per-row tick states and live counts matching every frame of the video
-  let passedCalls = 0;
-  let failedCalls = 0;
-  let completedCalls = 0;
+  let passedChecks = 0;
+  let failedChecks = 0;
+  let completedChecks = 0;
 
   const rows = TRACK_SPECS.map((spec) => {
     const localP =
@@ -393,13 +371,13 @@ export function CallsProgressRail() {
 
       if (phase === 'running') {
         if (idx < filledCount) {
-          completedCalls += 1;
+          completedChecks += 1;
           if (isOrigFail) {
-            failedCalls += 1;
+            failedChecks += 1;
             rowFails += 1;
             return { state: 'failed' as const, hadFail: false };
           }
-          passedCalls += 1;
+          passedChecks += 1;
           return { state: 'done' as const, hadFail: false };
         }
         if (idx === filledCount && isRunningNow) {
@@ -409,36 +387,35 @@ export function CallsProgressRail() {
       }
 
       if (phase === 'fixing' || phase === 'blocked') {
-        completedCalls += 1;
+        completedChecks += 1;
         if (isOrigFail) {
-          failedCalls += 1;
+          failedChecks += 1;
           rowFails += 1;
           return { state: 'failed' as const, hadFail: false };
         }
-        passedCalls += 1;
+        passedChecks += 1;
         return { state: 'done' as const, hadFail: false };
       }
 
-      // Rerunning or Passed
-      completedCalls += 1;
+      completedChecks += 1;
       if (isOrigFail) {
         const fixedNow = phase === 'passed' || failPos < gf.rerunStemsShown;
         if (fixedNow) {
-          passedCalls += 1;
+          passedChecks += 1;
           return { state: 'done' as const, hadFail: true };
         }
-        failedCalls += 1;
+        failedChecks += 1;
         rowFails += 1;
         return { state: 'failed' as const, hadFail: false };
       }
-      passedCalls += 1;
+      passedChecks += 1;
       return { state: 'done' as const, hadFail: false };
     });
 
     const elapsedRow = localP > 0 ? spec.durationSec * localP : 0;
     const statusText =
       rowFails > 0
-        ? `${rowFails} failed`
+        ? `${rowFails} flagged`
         : localP > 0
           ? `${elapsedRow.toFixed(1)}s`
           : '';
@@ -472,24 +449,24 @@ export function CallsProgressRail() {
     phase === 'blocked'
       ? 'Blocked by Gate'
       : phase === 'running'
-        ? 'Running calls'
+        ? 'Running gate checks'
         : phase === 'fixing'
-          ? 'Fixing 3 failing calls'
+          ? 'Fixing 3 policy checks'
           : phase === 'rerunning'
-            ? `Rerunning ${Math.max(1, failedCalls)} ${failedCalls === 1 ? 'call' : 'calls'}`
-            : 'All calls passed';
+            ? `Rerunning ${Math.max(1, failedChecks)} ${failedChecks === 1 ? 'check' : 'checks'}`
+            : 'All checks passed';
 
   const repairReading = phase === 'fixing' && elapsedMs < PHASE1_END + 1350;
   const showRepairOverlay = gf.repairEndFrac - gf.repairStartFrac > 0.14;
 
   return (
-    <section className="tv-card" aria-label="Calls">
+    <section className="tv-card" aria-label="PingOne Gate checks">
       <header className="tv-head">
         <button
           type="button"
           className={phase === 'passed' ? 'tv-icon is-clear' : 'tv-icon'}
-          title="Replay call run"
-          aria-label="Replay call run"
+          title="Replay policy check run"
+          aria-label="Replay policy check run"
           onClick={() => setCycleKey((k) => k + 1)}
         >
           {phase === 'blocked' ? (
@@ -517,9 +494,9 @@ export function CallsProgressRail() {
         <div className="tv-titles">
           <h3 className="tv-title">{headingTitle}</h3>
           <span className="tv-counts">
-            <span className="tv-passed">{passedCalls} passed</span> ·{' '}
-            <span className={failedCalls > 0 ? 'tv-failed is-red' : 'tv-failed'}>
-              {failedCalls} failed
+            <span className="tv-passed">{passedChecks} passed</span> ·{' '}
+            <span className={failedChecks > 0 ? 'tv-failed is-red' : 'tv-failed'}>
+              {failedChecks} flagged
             </span>
           </span>
         </div>
@@ -530,11 +507,11 @@ export function CallsProgressRail() {
       </header>
 
       <div className="tv-caption">
-        <span>Calls finished per second</span>
+        <span>Policy checks per second</span>
         <span className="tv-mono">{rateLabel}</span>
       </div>
 
-      <div className="tv-graph" role="img" aria-label="Live calls throughput graph with failure repair and rerun lanes">
+      <div className="tv-graph" role="img" aria-label="Live gate policy checks throughput graph with repair and rerun lanes">
         <canvas ref={canvasRef} />
         {showRepairOverlay && (
           <div
@@ -552,7 +529,7 @@ export function CallsProgressRail() {
             </div>
             <div className="tv-repair-diff">
               {repairReading ? (
-                <span className="tv-repair-muted">reading the failures…</span>
+                <span className="tv-repair-muted">inspecting rules…</span>
               ) : (
                 <>
                   <span className="tv-repair-file">signon.tf</span>
@@ -568,8 +545,8 @@ export function CallsProgressRail() {
       <div className="tv-caption tv-foot">
         <span>
           {phase === 'running'
-            ? `${completedCalls} calls · ${displayElapsed}s`
-            : `Run 1 · ${TOTAL_CALLS} calls · 12.4s`}
+            ? `${completedChecks} checks · ${displayElapsed}s`
+            : `Run 1 · ${TOTAL_CHECKS} checks · 12.4s`}
         </span>
         {(phase === 'rerunning' || phase === 'passed') && (
           <span>Rerun · {(gf.rerunProgress * 0.9).toFixed(1)}s</span>

@@ -1,6 +1,5 @@
-// Inspora `galaxy-brain-effort-slider`: "Effort <level>" header with a help tip, Faster/Smarter labels,
-// a dark track with stop dots and a Recommended notch, a pixel-matrix fill from the left edge to a
-// glowing brain thumb, and a dotted starburst at High/Max. Palette follows Pong's halftone teal and gold.
+// Pong reasoning-effort slider with pixel-matrix track fill, glowing brain thumb,
+// and Recommended notch. Supports compact mode when mounted inside the chatbar Effort popover.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { THINKING_EFFORTS } from '../../lib/orgConfig';
@@ -47,6 +46,7 @@ function hash(a: number, b: number): number {
 
 function fitCanvas(canvas: HTMLCanvasElement) {
   const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return null;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(rect.width * dpr);
   const h = Math.round(rect.height * dpr);
@@ -61,8 +61,6 @@ function fitCanvas(canvas: HTMLCanvasElement) {
   return { ctx, width: rect.width, height: rect.height };
 }
 
-/** Lobes of the left hemisphere; the right one mirrors them. Stroked first and filled on top, so the
- *  dark outline traces only the union of the lobes, giving the bumpy two-hemisphere brain silhouette. */
 const LOBES: readonly [number, number, number][] = [
   [8.4, 5.6, 2.9],
   [5.4, 8.4, 2.9],
@@ -98,7 +96,11 @@ const BrainIcon = () => {
   );
 };
 
-export function EffortSlider() {
+export interface ReasoningEffortControlProps {
+  readonly compact?: boolean;
+}
+
+export function ReasoningEffortControl({ compact = false }: ReasoningEffortControlProps) {
   const { controller, vm } = useCockpit();
   const session = vm.activeSession;
   const effort: ThinkingEffort = session?.thinkingEffort ?? RECOMMENDED;
@@ -116,7 +118,6 @@ export function EffortSlider() {
   const [reduced, setReduced] = useState(prefersReducedMotion);
   const [morphed, setMorphed] = useState(false);
 
-  // Pong halftone palette: sonar teal, ice blue, warm gold, white-hot tips, tinted by the active background.
   const palette = useRef({ teal: '#2dd4bf', ice: '#38bdf8', gold: '#fbbf24', white: '#f0fdfa', deep: '#062a2a', accent: '#2dd4bf' });
   palette.current.accent = mix('#2dd4bf', accentHex, 0.35);
   palette.current.deep = mix('#05201f', horizonHex, 0.15);
@@ -157,7 +158,6 @@ export function EffortSlider() {
       const thumb = stopX(lv, width);
       const twinkle = Math.floor(now / 140);
 
-      // Fill from the left edge to the thumb.
       if (lv >= 1) {
         const g = ctx.createLinearGradient(0, 0, thumb + 8, 0);
         if (lv === 1) {
@@ -178,7 +178,7 @@ export function EffortSlider() {
         const dense = lv >= 3;
         const colors = [pal.teal, pal.ice, pal.accent, pal.gold, pal.white];
         for (let c = 0; c < cols; c += 1) {
-          const t = c / Math.max(1, cols - 1); // 0 at left edge, 1 at thumb
+          const t = c / Math.max(1, cols - 1);
           for (let r = 0; r < rows; r += 1) {
             const seed = hash(c, r);
             const live = reduced ? seed : hash(c + twinkle * 0.37, r + (seed > 0.5 ? twinkle : 0));
@@ -191,7 +191,6 @@ export function EffortSlider() {
           }
         }
         ctx.globalAlpha = 1;
-        // Soft bloom behind the thumb.
         const bloom = ctx.createRadialGradient(thumb, height / 2, 0, thumb, height / 2, dense ? 48 : 30);
         bloom.addColorStop(0, dense ? 'rgba(94, 234, 212, 0.45)' : 'rgba(45, 212, 191, 0.3)');
         bloom.addColorStop(1, 'rgba(45, 212, 191, 0)');
@@ -199,7 +198,6 @@ export function EffortSlider() {
         ctx.fillRect(0, 0, width, height);
       }
 
-      // Starburst around the thumb at High/Max: dotted pixel rays that twinkle outward.
       const bctx = b.ctx;
       const cx = b.width / 2;
       const cy = b.height / 2;
@@ -219,7 +217,6 @@ export function EffortSlider() {
         bctx.globalAlpha = 1;
       }
 
-      // Change burst particles.
       const sparks = sparksRef.current.filter((p) => p.life > 0.05);
       sparksRef.current = sparks;
       for (const p of sparks) {
@@ -333,7 +330,11 @@ export function EffortSlider() {
   const recX = stopX(RECOMMENDED_INDEX, trackW);
 
   return (
-    <section className="gb-card" aria-label="Thinking effort" data-level={level}>
+    <section
+      className={compact ? 'gb-card is-compact' : 'gb-card'}
+      aria-label="Reasoning effort"
+      data-level={level}
+    >
       <header className="gb-head">
         <h3 className="gb-title">
           Effort{' '}
@@ -341,14 +342,16 @@ export function EffortSlider() {
             {label}
           </span>
         </h3>
-        <span className="gb-help">
-          <button className="gb-help-btn" type="button" aria-label="What does effort do?" aria-describedby="gb-help-tip">
-            ?
-          </button>
-          <span className="gb-tip" id="gb-help-tip" role="tooltip">
-            Extended-thinking budget for this agent.
+        {!compact && (
+          <span className="gb-help">
+            <button className="gb-help-btn" type="button" aria-label="What does effort do?" aria-describedby="gb-help-tip">
+              ?
+            </button>
+            <span className="gb-tip" id="gb-help-tip" role="tooltip">
+              Extended-thinking budget for this agent.
+            </span>
           </span>
-        </span>
+        )}
       </header>
 
       <div className="gb-ends" aria-hidden="true">
@@ -361,7 +364,7 @@ export function EffortSlider() {
         className="gb-track"
         role="slider"
         tabIndex={disabled ? -1 : 0}
-        aria-label="Thinking effort"
+        aria-label="Reasoning effort"
         aria-valuemin={0}
         aria-valuemax={LEVELS - 1}
         aria-valuenow={level}

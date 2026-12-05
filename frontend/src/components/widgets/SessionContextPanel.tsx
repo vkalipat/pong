@@ -1,17 +1,26 @@
-// Inspora `storage-scanne`: big token count, a neon-bordered pixel-dot block bar (one glowing block per
-// ContextSlice), hover inspection from the legend or the bar, a rescan beam, and a compact-cache
-// dissolve where reclaimable dots rise out of the bar like embers.
+// Pong SessionContextPanel: neon-bordered pixel-dot context window bar with hover inspection,
+// rescan beam, and compact-cache ember dissolve tailored to PingOne policy sessions.
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { useCockpit, type ContextSlice } from '../../lib/cockpitController';
 
-const SOFT_WINDOW = 200_000; // the bar scales to the active soft window, not the 1M model cap
+const SOFT_WINDOW = 200_000;
 const PITCH = 4.5;
 const DOT = 2.5;
 const BG_DOT = 2;
 const PAD = 3;
-const FX_LIFT = 56; // px of headroom above the bar for compact embers
+const FX_LIFT = 56;
 const SWEEP_MS = 1100;
 const TWEEN_MS = 800;
+
+const SLICE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  system: 'PingOne Policy',
+  mcp: 'Gate Schemas',
+  conversation: 'Agent Thread',
+  tools: 'Terraform Plan',
+  cached: 'Cached Rules',
+};
+
+const displayLabel = (s: ContextSlice) => SLICE_DISPLAY_NAMES[s.id] ?? s.label;
 
 interface Ember {
   x: number;
@@ -38,6 +47,7 @@ function hash(c: number, r: number): number {
 
 function fit(canvas: HTMLCanvasElement) {
   const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return null;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(rect.width * dpr);
   const h = Math.round(rect.height * dpr);
@@ -79,7 +89,7 @@ function SliceIcon({ slice }: { slice: ContextSlice }) {
   );
 }
 
-export function UsageContextChart() {
+export function SessionContextPanel() {
   const { controller, vm } = useCockpit();
   const { contextSlices: slices, contextMax, compacted } = vm.telemetry;
   const total = useMemo(() => slices.reduce((sum, s) => sum + s.tokens, 0), [slices]);
@@ -101,7 +111,6 @@ export function UsageContextChart() {
   const [shownTotal, setShownTotal] = useState(total);
   hoveredRef.current = hovered;
 
-  /** Per-slice token counts as currently drawn (mid-tween during compact/rescan). */
   const drawnTokens = useCallback(
     (now: number): number[] => {
       const tw = tweenRef.current;
@@ -159,7 +168,6 @@ export function UsageContextChart() {
       const rows = Math.floor(h / PITCH);
       const offY = top + (h - rows * PITCH) / 2 + (PITCH - DOT) / 2;
 
-      // Unused window: faint dot matrix across the whole bar.
       ctx.fillStyle = '#222227';
       for (let c = 0; c < cols; c += 1) {
         for (let r = 0; r < rows; r += 1) ctx.fillRect(PAD + c * PITCH + 1, offY + r * PITCH, BG_DOT, BG_DOT);
@@ -178,12 +186,10 @@ export function UsageContextChart() {
         if (!seg || seg.w < 0.5) return;
         const dim = focus !== null && focus !== s.id;
         const alpha = dim ? 0.22 : 1;
-        ctx.globalAlpha = alpha;
         ctx.fillStyle = s.color;
         ctx.globalAlpha = alpha * (focus === s.id ? 0.2 : 0.12);
         ctx.fillRect(seg.x, top, seg.w, h);
 
-        // Dots: dense top and bottom bands, sparse middle, a few white-hot tips.
         for (let c = Math.ceil((seg.x - PAD) / PITCH); c * PITCH + PAD + DOT <= seg.x + seg.w; c += 1) {
           for (let r = 0; r < rows; r += 1) {
             const edge = r < 2 || r >= rows - 2;
@@ -199,7 +205,6 @@ export function UsageContextChart() {
       });
       ctx.restore();
 
-      // Neon borders: one glowing stroke per block, with hairline seams between blocks.
       slices.forEach((s, i) => {
         const seg = segs[i];
         if (!seg || seg.w < 0.5 || seg.x > reveal) return;
@@ -241,7 +246,6 @@ export function UsageContextChart() {
         }
       });
 
-      // Rescan beam: bright luminous vertical scanner.
       if (beamX !== null) {
         const grad = ctx.createLinearGradient(beamX - 26, 0, beamX + 4, 0);
         grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
@@ -257,7 +261,6 @@ export function UsageContextChart() {
         ctx.restore();
       }
 
-      // Embers on the overlay canvas, which extends FX_LIFT px above the bar.
       const embers = embersRef.current.filter((p) => p.life > 0.04);
       embersRef.current = embers;
       if (embers.length > 0) {
@@ -282,20 +285,16 @@ export function UsageContextChart() {
     [slices, drawnTokens, geometry],
   );
 
-  // The loop always calls the latest draw: compactContext() re-renders synchronously, so a loop started
-  // from a handler's closure would otherwise keep drawing the pre-compact slices.
   const drawRef = useRef(draw);
   drawRef.current = draw;
   const runLoop = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
-    // One clock for start and progress: rAF timestamps can lag performance.now().
     const frame = () => {
       rafRef.current = drawRef.current(performance.now()) ? requestAnimationFrame(frame) : 0;
     };
     rafRef.current = requestAnimationFrame(frame);
   }, []);
 
-  // Slices changed (compact or rescan): tween from what was actually rendered on the last frame.
   useEffect(() => {
     const prevTarget = shownTokensRef.current;
     const changed = slices.some((s) => prevTarget.get(s.id) !== s.tokens);
@@ -380,16 +379,16 @@ export function UsageContextChart() {
   const free = Math.max(0, window_ - total);
 
   return (
-    <section className="sc-card" aria-label="Context and token usage">
+    <section className="sc-card" aria-label="Session context budget">
       <header className="sc-head">
         <div className="sc-total">
-          <h3 className="sc-heading">Context</h3>
+          <h3 className="sc-heading">Session Context</h3>
           <span className="sc-big" aria-live="polite">
             {formatTokens(shownTotal)}
           </span>
           <span className="sc-of">/ {formatTokens(window_).replace('.0', '')}</span>
         </div>
-        <button className={scanning ? 'sc-rescan is-scanning' : 'sc-rescan'} type="button" onClick={onRescan} aria-label="Rescan context">
+        <button className={scanning ? 'sc-rescan is-scanning' : 'sc-rescan'} type="button" onClick={onRescan} aria-label="Rescan session context">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
             <polyline points="4 3 4 8 9 8" />
@@ -404,12 +403,12 @@ export function UsageContextChart() {
         {scanning ? (
           <>
             <span className="sc-status-strong">Scanning</span>
-            <span className="sc-mono">CLAUDE.md &amp; MCP schemas</span>
+            <span className="sc-mono">PingOne rules &amp; Gate schemas</span>
           </>
         ) : focusSlice ? (
           <>
             <SliceIcon slice={focusSlice} />
-            <span className="sc-status-strong">{focusSlice.label}</span>
+            <span className="sc-status-strong">{displayLabel(focusSlice)}</span>
             <span className="sc-status-size" style={{ color: focusSlice.color }}>
               {formatTokens(focusSlice.tokens)}
             </span>
@@ -424,7 +423,7 @@ export function UsageContextChart() {
         )}
       </div>
 
-      <div className="sc-bar" role="img" aria-label="Color-coded pixel-dot context token usage bar">
+      <div className="sc-bar" role="img" aria-label="Color-coded pixel-dot session context token usage bar">
         <canvas
           className="sc-bar-canvas"
           ref={barRef}
@@ -435,22 +434,25 @@ export function UsageContextChart() {
       </div>
 
       <div className={hovered ? 'sc-legend has-focus' : 'sc-legend'}>
-        {slices.map((s) => (
-          <div
-            key={s.id}
-            className={s.id === hovered ? 'sc-legend-item is-active' : 'sc-legend-item'}
-            tabIndex={0}
-            onMouseEnter={() => setHovered(s.id)}
-            onMouseLeave={() => setHovered(null)}
-            onFocus={() => setHovered(s.id)}
-            onBlur={() => setHovered(null)}
-            aria-label={`${s.label}: ${formatTokens(s.tokens)} tokens. ${s.detail}`}
-          >
-            <SliceIcon slice={s} />
-            <span className="sc-legend-name">{s.label}</span>
-            <span className="sc-legend-val">{formatTokens(s.tokens)}</span>
-          </div>
-        ))}
+        {slices.map((s) => {
+          const name = displayLabel(s);
+          return (
+            <div
+              key={s.id}
+              className={s.id === hovered ? 'sc-legend-item is-active' : 'sc-legend-item'}
+              tabIndex={0}
+              onMouseEnter={() => setHovered(s.id)}
+              onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(s.id)}
+              onBlur={() => setHovered(null)}
+              aria-label={`${name}: ${formatTokens(s.tokens)} tokens. ${s.detail}`}
+            >
+              <SliceIcon slice={s} />
+              <span className="sc-legend-name">{name}</span>
+              <span className="sc-legend-val">{formatTokens(s.tokens)}</span>
+            </div>
+          );
+        })}
       </div>
 
       <footer className="sc-actions">

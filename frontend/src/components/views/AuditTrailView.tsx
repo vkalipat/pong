@@ -1,3 +1,4 @@
+// Tamper-evident hash-chained PingOne Gate audit trail.
 import { useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import type { GateDecision } from '../../types/cockpit';
@@ -12,7 +13,7 @@ function decisionTone(d: GateDecision): 'green' | 'amber' | 'red' {
 
 const short = (hash: string | undefined, n = 10) => (hash ? `${hash.slice(0, n)}…` : '—');
 
-export function TrailView() {
+export function AuditTrailView() {
   const { controller, vm } = useCockpit();
   const { trail } = vm.state;
   const v = vm.telemetry.trailVerification;
@@ -59,7 +60,7 @@ export function TrailView() {
         </div>
       </div>
 
-      {trail.length === 0 && <div className="empty-note">No trail entries.</div>}
+      {trail.length === 0 && <div className="empty-note">No audit entries.</div>}
 
       <ol className="trail-list">
         {trail.map((e) => (
@@ -72,8 +73,6 @@ export function TrailView() {
             </div>
             <div className="trail-summary">{e.summary}</div>
             <dl className="trail-grid">
-              <dt>Crew</dt>
-              <dd>{e.crewName}</dd>
               <dt>Owner</dt>
               <dd>{e.owner}</dd>
               {e.planSha256 && (

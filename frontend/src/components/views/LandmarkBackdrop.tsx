@@ -1,3 +1,5 @@
+// Full-viewport high-clarity native-resolution landmark dither backdrop (zero cursor glow)
+// plus the 80-scene LandmarkScenePicker with 4px pixel-grid tile reveal.
 import { useEffect, useRef, useState } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
 import { HALFTONE_BACKGROUNDS } from '../../data/halftoneBackgrounds';
@@ -5,11 +7,11 @@ import type { HalftoneBackground } from '../../types/cockpit';
 import { PixelGridPopover } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
-const CROSSFADE_MS = 680;
+const CROSSFADE_MS = 640;
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 export function sceneLabel(bg: HalftoneBackground): string {
-  return `${bg.title}`;
+  return bg.title;
 }
 
 const VERT_SRC = `#version 300 es
@@ -21,9 +23,8 @@ void main() {
 }
 `;
 
-// Native Retina-resolution living halftone shader: preserves 100% of the crisp original landmark
-// halftone artwork without mosaic downsampling, adding a subtle breathing Bayer shimmer,
-// pointer-reactive light ripple, and smooth crossfade between scenes.
+// Crisp native-Retina halftone shader with subtle 5-tap unsharp clarity boost and fine living
+// 8x8 Bayer ordered-dither luminance shimmer. Zero cursor glow and zero mosaic downsampling.
 const FRAG_SRC = `#version 300 es
 precision highp float;
 
@@ -37,8 +38,6 @@ uniform vec2 uCurrSize;
 uniform vec2 uPrevSize;
 uniform float uMix;
 uniform float uTime;
-uniform vec2 uPointer;
-uniform float uDpr;
 
 vec2 coverUv(vec2 uv, vec2 imgSize, vec2 viewSize) {
   float viewAspect = viewSize.x / max(1.0, viewSize.y);
@@ -53,7 +52,18 @@ vec2 coverUv(vec2 uv, vec2 imgSize, vec2 viewSize) {
   return vec2(centered.x, 1.0 - centered.y);
 }
 
-// Native-resolution 8x8 Bayer ordered-dither threshold for subtle living halftone micro-shimmer.
+vec3 sampleCrisp(sampler2D tex, vec2 uv, vec2 texSize) {
+  vec2 px = 1.0 / max(texSize, vec2(1.0));
+  vec3 c = texture(tex, uv).rgb;
+  vec3 blur = (
+    texture(tex, uv + vec2(px.x, 0.0)).rgb +
+    texture(tex, uv - vec2(px.x, 0.0)).rgb +
+    texture(tex, uv + vec2(0.0, px.y)).rgb +
+    texture(tex, uv - vec2(0.0, px.y)).rgb
+  ) * 0.25;
+  return clamp(c + (c - blur) * 0.34, 0.0, 1.0);
+}
+
 float bayer2(vec2 a) {
   a = floor(a);
   return fract(dot(a, vec2(0.5, a.y * 0.75)));
@@ -62,32 +72,19 @@ float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
 float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
 
 void main() {
-  // Subtle organic breathing parallax (sub-pixel smooth, zero mosaic blockiness)
-  vec2 drift = vec2(
-    sin(uTime * 0.28 + vUv.y * 2.2) * 0.0012,
-    cos(uTime * 0.22 + vUv.x * 1.9) * 0.0009
-  );
+  vec2 uvCurr = clamp(coverUv(vUv, uCurrSize, uRes), 0.001, 0.999);
+  vec2 uvPrev = clamp(coverUv(vUv, uPrevSize, uRes), 0.001, 0.999);
 
-  vec2 uvCurr = clamp(coverUv(vUv + drift, uCurrSize, uRes), 0.001, 0.999);
-  vec2 uvPrev = clamp(coverUv(vUv + drift, uPrevSize, uRes), 0.001, 0.999);
-
-  vec3 cCurr = texture(uCurr, uvCurr).rgb;
-  vec3 cPrev = texture(uPrev, uvPrev).rgb;
+  vec3 cCurr = sampleCrisp(uCurr, uvCurr, uCurrSize);
+  vec3 cPrev = sampleCrisp(uPrev, uvPrev, uPrevSize);
   vec3 col = mix(cPrev, cCurr, smoothstep(0.0, 1.0, uMix));
 
-  // Fine native-density Bayer dither pulse + pointer-reactive light ripple (modulo 8 preserves precision on tall viewports)
-  float ditherStep = max(1.0, uDpr);
-  float bayer = bayer8(mod(floor(gl_FragCoord.xy / ditherStep), 8.0)) - 0.5;
-  float wave = sin(uTime * 0.7 + vUv.x * 5.0 - vUv.y * 3.2) * 0.024
-             + cos(uTime * 0.42 + vUv.y * 6.4) * 0.014;
+  // Fine native-pixel 8x8 Bayer ordered-dither shimmer (modulo 8 preserves full Retina clarity)
+  float bayer = bayer8(mod(floor(gl_FragCoord.xy), 8.0)) - 0.5;
+  float wave = sin(uTime * 0.65 + vUv.x * 4.8 - vUv.y * 3.0) * 0.015
+             + cos(uTime * 0.38 + vUv.y * 5.8) * 0.010;
 
-  vec2 pDelta = (vUv - uPointer) * vec2(uRes.x / max(1.0, uRes.y), 1.0);
-  float pDist = length(pDelta);
-  float ripple = exp(-pDist * pDist * 10.0) * sin(pDist * 24.0 - uTime * 2.4) * 0.04;
-
-  float shimmer = (bayer * 0.032) + wave + ripple;
-  vec3 finalCol = clamp(col + vec3(shimmer * 0.75), 0.0, 1.0);
-
+  vec3 finalCol = clamp(col + vec3((bayer * 0.036) + wave * 0.7), 0.0, 1.0);
   fragColor = vec4(finalCol, 1.0);
 }
 `;
@@ -112,12 +109,11 @@ function makeTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  // 1x1 deep teal seed until the image arrives
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([4, 21, 29, 255]));
   return tex;
 }
 
-function drawFallbackDither(canvas: HTMLCanvasElement, img: HTMLImageElement, phase: number) {
+function drawFallbackBackdrop(canvas: HTMLCanvasElement, img: HTMLImageElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -133,16 +129,12 @@ function drawFallbackDither(canvas: HTMLCanvasElement, img: HTMLImageElement, ph
   const dw = img.naturalWidth * scale;
   const dh = img.naturalHeight * scale;
   ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-  const shimmer = 0.02 + Math.sin(phase) * 0.015;
-  ctx.fillStyle = `rgba(255, 255, 255, ${Math.max(0, shimmer).toFixed(3)})`;
-  ctx.fillRect(0, 0, w, h);
 }
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Full-viewport live ordered-dither shader backdrop for the active agent's landmark scene. */
-export function HalftoneBackdrop() {
+export function LandmarkBackdrop() {
   const { vm } = useCockpit();
   const bg = vm.activeBackground;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -152,7 +144,6 @@ export function HalftoneBackdrop() {
   const [glEpoch, setGlEpoch] = useState(0);
   const reducedRef = useRef(reduced);
   reducedRef.current = reduced;
-  const pointerRef = useRef({ x: 0.6, y: 0.45, tx: 0.6, ty: 0.45 });
   const glStateRef = useRef<{
     gl: WebGL2RenderingContext;
     currTex: WebGLTexture;
@@ -181,48 +172,29 @@ export function HalftoneBackdrop() {
     root.setProperty('--pong-accent', bg.accentHex);
   }, [bg.skyHex, bg.horizonHex, bg.accentHex]);
 
-  // Kick a redraw (or resume continuous animation) when reduced-motion preference changes without recreating GL resources.
   useEffect(() => {
     scheduleDrawRef.current?.();
   }, [reduced]);
 
-  // Initialize WebGL2 ordered-dither pipeline (or separate 2D fallback canvas) cleanly with full partial-setup cleanup.
   useEffect(() => {
-    const onMove = (e: PointerEvent) => {
-      pointerRef.current.tx = e.clientX / Math.max(1, window.innerWidth);
-      pointerRef.current.ty = 1 - e.clientY / Math.max(1, window.innerHeight);
-    };
-    window.addEventListener('pointermove', onMove, { passive: true });
-
     if (useFallback) {
       const fbCanvas = fallbackCanvasRef.current;
-      let raf = 0;
-      const tick2d = (now: number) => {
-        raf = 0;
+      const paint2d = () => {
         if (fbCanvas && currImgRef.current?.complete && currImgRef.current.naturalWidth > 0) {
-          drawFallbackDither(fbCanvas, currImgRef.current, reducedRef.current ? 0 : now * 0.0012);
+          drawFallbackBackdrop(fbCanvas, currImgRef.current);
         }
-        if (!reducedRef.current) raf = requestAnimationFrame(tick2d);
       };
-      const kick2d = () => {
-        if (!raf) raf = requestAnimationFrame(tick2d);
-      };
-      scheduleDrawRef.current = kick2d;
-      window.addEventListener('resize', kick2d);
-      kick2d();
+      scheduleDrawRef.current = paint2d;
+      window.addEventListener('resize', paint2d);
+      paint2d();
       return () => {
         scheduleDrawRef.current = null;
-        cancelAnimationFrame(raf);
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('resize', kick2d);
+        window.removeEventListener('resize', paint2d);
       };
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) {
-      window.removeEventListener('pointermove', onMove);
-      return;
-    }
+    if (!canvas) return;
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -238,7 +210,6 @@ export function HalftoneBackdrop() {
     if (!gl) {
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
-      window.removeEventListener('pointermove', onMove);
       setUseFallback(true);
       return;
     }
@@ -266,7 +237,6 @@ export function HalftoneBackdrop() {
       cleanupResources();
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
-      window.removeEventListener('pointermove', onMove);
       setUseFallback(true);
     };
 
@@ -320,21 +290,18 @@ export function HalftoneBackdrop() {
     const uPrevSize = gl.getUniformLocation(prog, 'uPrevSize');
     const uMix = gl.getUniformLocation(prog, 'uMix');
     const uTime = gl.getUniformLocation(prog, 'uTime');
-    const uPointer = gl.getUniformLocation(prog, 'uPointer');
-    const uDpr = gl.getUniformLocation(prog, 'uDpr');
 
     const glState = {
       gl,
       currTex,
       prevTex,
-      currSize: [1600, 1000] as [number, number],
-      prevSize: [1600, 1000] as [number, number],
+      currSize: [1200, 675] as [number, number],
+      prevSize: [1200, 675] as [number, number],
       mixStart: 0,
       hasInitial: false,
       currImg: null as HTMLImageElement | null,
     };
 
-    // Restore already-loaded scene image immediately after context loss/restoration.
     const existingImg = currImgRef.current;
     if (existingImg?.complete && existingImg.naturalWidth > 0) {
       const dims: [number, number] = [existingImg.naturalWidth, existingImg.naturalHeight];
@@ -369,11 +336,7 @@ export function HalftoneBackdrop() {
       raf = 0;
       const st = glStateRef.current;
       if (!st || gl.isContextLost()) return;
-      const { w, h, dpr } = fit();
-      const ptr = pointerRef.current;
-      ptr.x += (ptr.tx - ptr.x) * 0.06;
-      ptr.y += (ptr.ty - ptr.y) * 0.06;
-
+      const { w, h } = fit();
       const mixVal = st.mixStart > 0 ? Math.min(1, (now - st.mixStart) / CROSSFADE_MS) : 1;
 
       gl.useProgram(activeProg);
@@ -389,8 +352,6 @@ export function HalftoneBackdrop() {
       gl.uniform2f(uPrevSize, st.prevSize[0], st.prevSize[1]);
       gl.uniform1f(uMix, mixVal);
       gl.uniform1f(uTime, reducedRef.current ? 0 : now * 0.001);
-      gl.uniform2f(uPointer, ptr.x, ptr.y);
-      gl.uniform1f(uDpr, dpr);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       if (!reducedRef.current || mixVal < 1) {
@@ -408,7 +369,6 @@ export function HalftoneBackdrop() {
     return () => {
       scheduleDrawRef.current = null;
       cancelAnimationFrame(raf);
-      window.removeEventListener('pointermove', onMove);
       window.removeEventListener('resize', kick);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
@@ -417,7 +377,6 @@ export function HalftoneBackdrop() {
     };
   }, [useFallback, glEpoch]);
 
-  // Upload active scene image to WebGL texture and draw immediately (including under reduced motion).
   useEffect(() => {
     let cancelled = false;
     const img = new Image();
@@ -440,13 +399,13 @@ export function HalftoneBackdrop() {
       } else {
         gl.bindTexture(gl.TEXTURE_2D, st.prevTex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        st.prevSize = [img.naturalWidth || 1600, img.naturalHeight || 1000];
+        st.prevSize = [img.naturalWidth || 1200, img.naturalHeight || 675];
         st.mixStart = 0;
         st.hasInitial = true;
       }
       gl.bindTexture(gl.TEXTURE_2D, st.currTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-      st.currSize = [img.naturalWidth || 1600, img.naturalHeight || 1000];
+      st.currSize = [img.naturalWidth || 1200, img.naturalHeight || 675];
       st.currImg = img;
       scheduleDrawRef.current?.();
     };
@@ -463,13 +422,12 @@ export function HalftoneBackdrop() {
       ) : (
         <canvas key="gl" ref={canvasRef} className="backdrop-canvas" />
       )}
-      <div className="backdrop-vignette" />
     </div>
   );
 }
 
-/** Minimal scene swatch button that opens the 80-scene dither gallery with 4px pixel-grid reveal. */
-export function HalftoneSceneChip() {
+/** Circular landmark swatch button opening the 80-scene gallery with 4px pixel-grid reveal. */
+export function LandmarkScenePicker() {
   const { controller, vm } = useCockpit();
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
@@ -483,7 +441,7 @@ export function HalftoneSceneChip() {
         className="scene-chip"
         type="button"
         aria-expanded={open}
-        aria-label={`Choose dither scene, ${vm.activeBackground.title}`}
+        aria-label={`Choose landmark scene, ${vm.activeBackground.title}`}
         onClick={() => setOpen((o) => !o)}
         title={vm.activeBackground.title}
       >
@@ -496,7 +454,7 @@ export function HalftoneSceneChip() {
         open={open}
         anchor={chipRef.current}
         menuKey="scene-gallery"
-        label="Dither scene gallery"
+        label="Landmark scenes"
         role="dialog"
         className="scene-drawer"
         align="right"
