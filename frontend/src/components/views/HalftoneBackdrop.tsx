@@ -11,7 +11,7 @@ export function sceneLabel(bg: HalftoneBackground): string {
   return `#${pad2(bg.index)}/${HALFTONE_BACKGROUNDS.length} · ${bg.title}`;
 }
 
-/** Juice's full-bleed backdrop; crossfades to the active session's halftone scene. */
+/** Halftone scene that fills the chat window (absolute, inset 0); crossfades on agent switch. */
 export function HalftoneBackdrop() {
   const { vm } = useCockpit();
   const bg = vm.activeBackground;
@@ -77,7 +77,7 @@ export function HalftoneSceneChip() {
           className="scene-swatch"
           style={{ background: `linear-gradient(180deg, ${vm.activeBackground.skyHex}, ${vm.activeBackground.horizonHex})` }}
         />
-        {sceneLabel(vm.activeBackground)}
+        <span className="scene-chip-label">{sceneLabel(vm.activeBackground)}</span>
       </button>
       {open && (
         <div className="scene-drawer" role="dialog" aria-label="Halftone scene gallery">

@@ -8,7 +8,6 @@ import {
 import {
   CrewsView,
   HalftoneBackdrop,
-  HalftoneSceneChip,
   NeedsYouView,
   SessionSidebar,
   TopBar,
@@ -27,69 +26,91 @@ import {
 } from './components/widgets';
 
 type ActiveModal = 'org' | 'slack' | 'new-agent' | null;
+type InspectorFilter = 'all' | 'calls' | 'context';
+
+const INSPECTOR_FILTERS: readonly { readonly id: InspectorFilter; readonly label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'calls', label: 'Calls' },
+  { id: 'context', label: 'Context' },
+];
+
+/** True when a key press belongs to a text field and must not trigger shell shortcuts. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+}
 
 function CockpitShell() {
   const { vm } = useCockpit();
   const [openModal, setOpenModal] = useState<ActiveModal>(null);
+  const [filter, setFilter] = useState<InspectorFilter>('all');
+
+  // Hoplite's `C` shortcut: open New agent from anywhere outside a text field.
+  useEffect(() => {
+    if (openModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'c' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      e.preventDefault();
+      setOpenModal('new-agent');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openModal]);
 
   return (
-    <>
-      <HalftoneBackdrop />
-      <div className="app-shell">
-        <TopBar
-          onOpenOrgModal={() => setOpenModal('org')}
-          onOpenSlackModal={() => setOpenModal('slack')}
-        />
+    <div className="hl-tray">
+      <SessionSidebar
+        onOpenNewAgent={() => setOpenModal('new-agent')}
+        onOpenOrgModal={() => setOpenModal('org')}
+        onOpenSlackModal={() => setOpenModal('slack')}
+      />
 
-        <main className="workspace">
-          <SessionSidebar onOpenNewAgent={() => setOpenModal('new-agent')} />
+      <main className="hl-chat" aria-label="Active agent chat">
+        <HalftoneBackdrop />
+        <TopBar onOpenSlackModal={() => setOpenModal('slack')} />
+        <div className="hl-chat-scroll">
+          {vm.state.activeView === 'needs-you' && <NeedsYouView />}
+          {vm.state.activeView === 'crews' && <CrewsView />}
+          {vm.state.activeView === 'trail' && <TrailView />}
+        </div>
+        <div className="hl-chat-composer">
+          <VoiceComposer />
+        </div>
+      </main>
 
-          <section className="center-col glass-col" aria-label="Active session workspace">
-            {vm.state.activeView === 'needs-you' && <NeedsYouView />}
-            {vm.state.activeView === 'crews' && <CrewsView />}
-            {vm.state.activeView === 'trail' && <TrailView />}
-            <VoiceComposer />
-          </section>
-
-          <aside className="right-rail glass-col" aria-label="Live telemetry panels">
-            <CallsProgressRail />
-            <UsageContextChart />
-            <EffortSlider />
-          </aside>
-        </main>
-
-        <footer className="footer">
-          <span>
-            {vm.telemetry.lastNotice ?? 'Local-first · MCP tools · Gate-Enforced'}
+      <aside className="hl-inspector" aria-label="Activity and telemetry">
+        <div className="hl-inspector-head">
+          <span className="hl-inspector-title">
+            Activity
+            <span className="hl-gate-pill">
+              <span className="hl-gate-dot" aria-hidden="true" />
+              PingOne Gate Active
+            </span>
           </span>
-          <div className="footer-links">
-            <HalftoneSceneChip />
-            <a
-              href="#org"
-              onClick={(e) => {
-                e.preventDefault();
-                setOpenModal('org');
-              }}
-            >
-              Org Setup
-            </a>
-            <a
-              href="#slack"
-              onClick={(e) => {
-                e.preventDefault();
-                setOpenModal('slack');
-              }}
-            >
-              Slack @
-            </a>
+          <div className="hl-tabs" role="group" aria-label="Filter activity panels">
+            {INSPECTOR_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`hl-tab${filter === f.id ? ' active' : ''}`}
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
-        </footer>
+        </div>
+        {filter !== 'context' && <CallsProgressRail />}
+        {filter !== 'calls' && <UsageContextChart />}
+        {filter !== 'calls' && <EffortSlider />}
+      </aside>
 
-        {openModal === 'org' && <OrgSetupModal onClose={() => setOpenModal(null)} />}
-        {openModal === 'slack' && <SlackAgentsModal onClose={() => setOpenModal(null)} />}
-        {openModal === 'new-agent' && <NewAgentModal onClose={() => setOpenModal(null)} />}
-      </div>
-    </>
+      {openModal === 'org' && <OrgSetupModal onClose={() => setOpenModal(null)} />}
+      {openModal === 'slack' && <SlackAgentsModal onClose={() => setOpenModal(null)} />}
+      {openModal === 'new-agent' && <NewAgentModal onClose={() => setOpenModal(null)} />}
+    </div>
   );
 }
 
