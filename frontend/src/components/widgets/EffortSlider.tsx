@@ -114,6 +114,7 @@ export function EffortSlider() {
   const scrubbingRef = useRef(false);
   const [trackW, setTrackW] = useState(0);
   const [reduced, setReduced] = useState(prefersReducedMotion);
+  const [morphed, setMorphed] = useState(false);
 
   // Pong halftone palette: sonar teal, ice blue, warm gold, white-hot tips, tinted by the active background.
   const palette = useRef({ teal: '#2dd4bf', ice: '#38bdf8', gold: '#fbbf24', white: '#f0fdfa', deep: '#062a2a', accent: '#2dd4bf' });
@@ -279,6 +280,7 @@ export function EffortSlider() {
     const clamped = Math.max(0, Math.min(LEVELS - 1, next));
     const target = THINKING_EFFORTS[clamped];
     if (!session || !target || clamped === level) return;
+    setMorphed(true);
     controller.updateSessionThinking(session.id, target.id);
     burst(clamped);
   };
@@ -330,7 +332,7 @@ export function EffortSlider() {
       <header className="gb-head">
         <span className="gb-title">
           Effort{' '}
-          <span key={level} className="gb-level" aria-hidden="true">
+          <span key={morphed ? level : 'init'} className={morphed ? 'gb-level is-morphing' : 'gb-level'} aria-hidden="true">
             {label}
           </span>
         </span>

@@ -5,6 +5,7 @@ video/node_modules/
 # Build & render outputs
 dist/
 frontend/dist/
+*.tsbuildinfo
 video/out/
 video/public/sfx/
 video/public/music/

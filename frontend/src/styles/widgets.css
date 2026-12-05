@@ -690,13 +690,13 @@
 
 .tv-repair {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 7px;
+  right: 7px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-width: calc(45% - 14px);
-  padding: 7px 9px;
+  gap: 2px;
+  max-width: calc(54% - 10px);
+  padding: 6px 9px;
   border-radius: 8px;
   background: #222226;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -706,9 +706,9 @@
 .tv-repair-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   overflow: hidden;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1142,7 +1142,10 @@
   margin-left: 4px;
   font-weight: 600;
   color: #fafafa;
-  animation: gb-morph 360ms ease-out;
+}
+
+.gb-level.is-morphing {
+  animation: gb-morph 240ms ease-out;
 }
 
 .gb-card[data-level='4'] .gb-level {
