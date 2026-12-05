@@ -324,6 +324,7 @@ export interface SessionMessage {
 export interface AgentSession {
   readonly id: string;
   readonly name: string;
+  readonly displayTitle?: string;
   readonly role: 'captain' | 'worker';
   readonly crewId: string;
   readonly crewName: string;

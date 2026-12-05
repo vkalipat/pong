@@ -45,9 +45,9 @@ export const SESSION_IDS = {
   helpDesk: 'session-help-desk',
 } as const;
 
-const CAPTAIN_TOOLS = ['read_brief', 'ask_human', 'spawn_worker'] as const;
-const CASE_READER_TOOLS = ['read_case', 'read_har', 'ask_human'] as const;
-const HELP_DESK_TOOLS = ['lookup_user', 'ask_human', 'reset_password'] as const;
+const CAPTAIN_TOOLS = ['read_brief', 'ask_human', 'spawn_worker', 'pingone', 'diff', 'slack'] as const;
+const CASE_READER_TOOLS = ['read_case', 'read_har', 'ask_human', 'browser', 'diff'] as const;
+const HELP_DESK_TOOLS = ['lookup_user', 'ask_human', 'reset_password', 'pingone', 'slack'] as const;
 
 /** The plan the gate renders from the worker's tenant description for the bank brief. */
 export function buildDemoTenantStepUpChanges(): PlannedChange[] {
@@ -280,7 +280,7 @@ export async function buildInitialCockpitState(): Promise<DemoCockpitState> {
       slackHandle: demoWorkerHandle,
       model: 'claude-sonnet-5-5',
       harnessMode: 'gate-enforced',
-      allowedTools: DEMO_WORKER_TOOLS,
+      allowedTools: [...DEMO_WORKER_TOOLS, 'pingone', 'diff'],
       parentSessionId: SESSION_IDS.demoCaptain,
       messages: [],
       createdAt: at(0),

@@ -1,7 +1,8 @@
+import { BotAvatar } from 'bot-avatars';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
+import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS, CREW_TEMPLATES, THINKING_EFFORTS } from '../../lib/orgConfig';
-import { CopyButton } from '../modals/OrgSetupModal';
 import '../../styles/extensions.css';
 
 const labelOf = <T extends string>(list: readonly { readonly id: T; readonly label: string }[], id: T) =>
@@ -17,7 +18,6 @@ export function CrewsView() {
     const created = controller.createAgent({
       name: template.name,
       crewTemplate: template.id,
-      role: 'captain',
       model: template.defaultModel,
     });
     controller.updateSessionThinking(created.id, template.defaultThinking);
@@ -38,20 +38,26 @@ export function CrewsView() {
         <div className="crew-grid">
           {sessions.map((s) => {
             const bg = getHalftoneByIndex(s.backgroundIndex);
+            const title = sessionDisplayTitle(s, bg);
             return (
               <article key={s.id} className={`crew-tile${s.id === activeSessionId ? ' selected' : ''}`}>
                 <img className="scene-thumbnail" src={bg.src} alt={bg.description} />
                 <div className="crew-tile-body">
                   <div className="crew-tile-head">
-                    <div>
-                      <h3 className="card-title">{bg.title}</h3>
-                      <div className="card-meta mono">{s.environment} · {s.role}</div>
+                    <div className="crew-tile-id">
+                      <BotAvatar
+                        type={avatarTypeForSession(s)}
+                        state={avatarStateForSession(s.status)}
+                        color={bg.horizonHex}
+                        shading="plastic"
+                        size={28}
+                        theme="dark"
+                      />
+                      <div>
+                        <h3 className="card-title">{title}</h3>
+                        <div className="card-meta mono">{s.environment}</div>
+                      </div>
                     </div>
-                    <span className="card-chip">{s.status}</span>
-                  </div>
-                  <div className="handle-row">
-                    <span className="inline-chip mono">{s.slackHandle}</span>
-                    <CopyButton text={s.slackHandle} label="Copy" />
                   </div>
                   <div className="pill-list">
                     <span className="tool-pill">{labelOf(CLAUDE_MODELS, s.model)}</span>
@@ -65,7 +71,7 @@ export function CrewsView() {
                       controller.setActiveView('needs-you');
                     }}
                   >
-                    Focus
+                    Open
                   </button>
                 </div>
               </article>
@@ -74,7 +80,7 @@ export function CrewsView() {
         </div>
       </section>
 
-      <section className="view-section" aria-label="Crew templates">
+      <section className="view-section" aria-label="Templates">
         <h2 className="section-title">Templates</h2>
         <div className="template-grid">
           {CREW_TEMPLATES.filter((t) => t.id !== 'custom').map((t) => (

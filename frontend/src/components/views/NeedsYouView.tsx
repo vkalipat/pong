@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
 import '../../styles/extensions.css';
@@ -232,10 +233,6 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
                 <div className="field-label">Expires</div>
                 <div className="approval-timer">{formatRemaining(remaining)}</div>
               </div>
-              <div>
-                <div className="field-label">Mode</div>
-                <div className="card-meta">Local simulation</div>
-              </div>
             </div>
             <div className="action-row">
               <button
@@ -291,25 +288,26 @@ function AskCardView({ card, busy, onAnswer }: AskCardViewProps) {
       <div className="card-body">
         <div className="decision-question">{card.prompt}</div>
         {card.status === 'pending' ? (
-          <div className="decision-options">
+          <Liquid className="decision-options" blur={6} contrast={18} fill="#ffffff">
             {card.options.map((opt, i) => {
               const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
               return (
-                <button
-                  key={opt.id}
-                  className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
-                  type="button"
-                  disabled={busy}
-                  title={opt.description}
-                  onClick={() => onAnswer(opt.id)}
-                >
-                  <span className="status-dot" style={{ background: dotColor }} />
-                  <span>{opt.label}</span>
-                  {opt.description ? <span className="option-desc">{opt.description}</span> : null}
-                </button>
+                <Liquid.Item key={opt.id} morph={{ shape: true }}>
+                  <button
+                    className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
+                    type="button"
+                    disabled={busy}
+                    title={opt.description}
+                    onClick={() => onAnswer(opt.id)}
+                  >
+                    <span className="status-dot" style={{ background: dotColor }} />
+                    <span>{opt.label}</span>
+                    {opt.description ? <span className="option-desc">{opt.description}</span> : null}
+                  </button>
+                </Liquid.Item>
               );
             })}
-          </div>
+          </Liquid>
         ) : (
           <div className="resolved-banner approved">
             <CheckIcon color="#4ade80" />

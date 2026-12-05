@@ -43,6 +43,7 @@ export interface CockpitState {
 
 export interface CreateAgentSessionInput {
   readonly name: string;
+  readonly displayTitle?: string;
   readonly id?: string;
   readonly role?: AgentSession['role'];
   readonly status?: AgentSession['status'];
@@ -79,6 +80,7 @@ const DEFAULT_CONTEXT_MAX = 200_000;
 interface PersistedSlice {
   readonly activeView?: CockpitView;
   readonly backgroundAssignments?: Record<string, number>;
+  readonly sessionTitles?: Record<string, string>;
 }
 
 export function createInitialCockpitState(overrides: Partial<CockpitState> = {}): CockpitState {
@@ -170,9 +172,15 @@ export class CockpitStore {
     const persisted = this.readPersisted();
     // Seed sessions passed in (e.g. demo fixtures) count as used, so new sessions never reuse their scenes.
     const assignments: Record<string, number> = { ...persisted.backgroundAssignments, ...base.backgroundAssignments };
-    for (const session of base.sessions) assignments[session.id] ??= session.backgroundIndex;
+    const savedTitles = persisted.sessionTitles ?? {};
+    const sessions = base.sessions.map((session) => {
+      assignments[session.id] ??= session.backgroundIndex;
+      const custom = savedTitles[session.id];
+      return custom && !session.displayTitle ? { ...session, displayTitle: custom } : session;
+    });
     this.state = {
       ...base,
+      sessions,
       activeView: persisted.activeView ?? base.activeView,
       activeSessionId: base.activeSessionId || base.sessions[0]?.id || '',
       backgroundAssignments: assignments,
@@ -210,6 +218,7 @@ export class CockpitStore {
     const session: AgentSession = {
       id,
       name: input.name,
+      ...(input.displayTitle?.trim() ? { displayTitle: input.displayTitle.trim() } : {}),
       role,
       crewId: input.crewId ?? id,
       crewName: input.crewName ?? input.name,
@@ -257,6 +266,21 @@ export class CockpitStore {
   setActiveView(view: CockpitView): void {
     if (view === this.state.activeView || !VIEWS.includes(view)) return;
     this.setState({ activeView: view });
+  }
+
+  renameSession(sessionId: string, title: string): void {
+    const trimmed = title.trim();
+    this.patchSession(sessionId, { displayTitle: trimmed || undefined });
+  }
+
+  toggleSessionTool(sessionId: string, toolId: string): void {
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const has = session.allowedTools.includes(toolId);
+    const allowedTools = has
+      ? session.allowedTools.filter((t) => t !== toolId)
+      : [...session.allowedTools, toolId];
+    this.patchSession(sessionId, { allowedTools });
   }
 
   setSessionHalftoneBackground(sessionId: string, index: number): void {
@@ -419,10 +443,21 @@ export class CockpitStore {
     try {
       const raw = this.storage?.getItem(this.storageKey);
       if (!raw) return {};
-      const parsed = JSON.parse(raw) as { activeView?: unknown; backgroundAssignments?: unknown };
+      const parsed = JSON.parse(raw) as {
+        activeView?: unknown;
+        backgroundAssignments?: unknown;
+        sessionTitles?: unknown;
+      };
+      const sessionTitles: Record<string, string> = {};
+      if (parsed.sessionTitles && typeof parsed.sessionTitles === 'object' && !Array.isArray(parsed.sessionTitles)) {
+        for (const [k, v] of Object.entries(parsed.sessionTitles as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) sessionTitles[k] = v.trim();
+        }
+      }
       return {
         activeView: VIEWS.find((v) => v === parsed.activeView),
         backgroundAssignments: deserializeAssignments(JSON.stringify(parsed.backgroundAssignments ?? {})),
+        sessionTitles,
       };
     } catch {
       return {};
@@ -431,9 +466,14 @@ export class CockpitStore {
 
   private writePersisted(): void {
     if (!this.storage) return;
+    const sessionTitles: Record<string, string> = {};
+    for (const s of this.state.sessions) {
+      if (s.displayTitle?.trim()) sessionTitles[s.id] = s.displayTitle.trim();
+    }
     const slice: PersistedSlice = {
       activeView: this.state.activeView,
       backgroundAssignments: { ...this.state.backgroundAssignments },
+      ...(Object.keys(sessionTitles).length > 0 ? { sessionTitles } : {}),
     };
     try {
       this.storage.setItem(this.storageKey, JSON.stringify(slice));

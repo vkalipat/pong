@@ -1,5 +1,5 @@
-// Inspora voice composer: frosted prompt card, model/harness/MCP/voice pills with frosted popovers, local
-// open-source voice input, and the audio-reactive dot-matrix LED waveform rising from the bottom edge.
+// Minimal voice composer powered by voice-glow (VoiceBeam + useMicrophone),
+// thinking-orbs (ThinkingOrb), liquid-gooey (Liquid), and local open-source Moonshine STT.
 import {
   useCallback,
   useEffect,
@@ -12,7 +12,11 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { VoiceBeam, useMicrophone, type VoiceBeamMotion } from 'voice-glow';
+import { Liquid } from 'liquid-gooey';
+import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
+import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import {
   checkLocalModelInstalled,
   createLocalSttClient,
@@ -20,126 +24,37 @@ import {
   LOCAL_VOICE_MODELS,
   type SttController,
 } from '../../lib/localSttClient';
-import { AGENT_HARNESS_MODES, CLAUDE_MODELS } from '../../lib/orgConfig';
+import { CLAUDE_MODELS } from '../../lib/orgConfig';
 import {
   generateSimulatedSpeechFrame,
-  generateThinkingFrame,
   VoiceAudioCapture,
 } from '../../lib/voiceEngine';
-import type {
-  AgentHarnessMode,
-  ComposerAttachment,
-  LocalVoiceModelId,
-  VoiceVisualizerFrame,
-} from '../../types/cockpit';
+import type { ComposerAttachment, LocalVoiceModelId } from '../../types/cockpit';
 
-type PopoverId = 'attach' | 'model' | 'harness' | 'mcp' | 'voice';
+type PopoverId = 'attach' | 'model' | 'tools';
 type CaptureMode = 'pending' | 'live' | 'simulated' | null;
 
 const DEMO_DICTATION =
   'A retail bank: customers sign in with email and password, and a sign-in from an anonymous network or after 30 days away asks for a second factor.';
 
-/** Words that look like an attempt to answer a card by typing (SPEC-cockpit-draft2.md §9). */
 const CARD_ANSWER_WORDS = /\b(approve[sd]?|approval|deny|denied|reject(ed)?|lgtm)\b/i;
 
-const HARNESS_CHIP_LABEL: Record<AgentHarnessMode, string> = {
-  'gate-enforced': 'Gate-Enforced',
-  captain: 'Captain',
-  worker: 'Worker',
-  'read-only': 'Read-Only',
-};
-
-const SPEED_LABEL = { fast: 'Fast', balanced: 'Balanced', deep: 'Deep' } as const;
-
-const KIND_LABEL: Record<ComposerAttachment['kind'], string> = {
-  har: 'HAR',
-  'terraform-spec': 'TF',
-  'forgerock-export': 'FR',
-  file: 'File',
-  'mcp-resource': 'MCP',
-};
-
-const DEMO_ATTACHMENTS: readonly { readonly attachment: ComposerAttachment; readonly title: string; readonly sub: string }[] = [
-  {
-    attachment: { id: 'att-demo-har', name: 'signon-failure.har', kind: 'har', sizeLabel: '412 KB' },
-    title: 'Network capture (.har)',
-    sub: 'Failed sign-on from a support case',
-  },
-  {
-    attachment: { id: 'att-demo-tf', name: 'bank-demo-tenant.tf', kind: 'terraform-spec', sizeLabel: '18 KB' },
-    title: 'Terraform tenant spec',
-    sub: 'Tested PingOne modules for bank-demo',
-  },
-  {
-    attachment: { id: 'att-demo-forgerock', name: 'forgerock-am-export.json', kind: 'forgerock-export', sizeLabel: '2.1 MB' },
-    title: 'ForgeRock export',
-    sub: 'AM journeys and policies for migration triage',
-  },
+const DEMO_ATTACHMENTS: readonly { readonly attachment: ComposerAttachment; readonly title: string }[] = [
+  { attachment: { id: 'att-demo-har', name: 'signon-failure.har', kind: 'har', sizeLabel: '412 KB' }, title: 'signon-failure.har' },
+  { attachment: { id: 'att-demo-tf', name: 'bank-demo-tenant.tf', kind: 'terraform-spec', sizeLabel: '18 KB' }, title: 'bank-demo-tenant.tf' },
+  { attachment: { id: 'att-demo-forgerock', name: 'forgerock-am-export.json', kind: 'forgerock-export', sizeLabel: '2.1 MB' }, title: 'forgerock-am-export.json' },
 ];
 
-const MIN_FINAL_SAMPLES = 16000 * 0.3; // under 0.3 s of audio is a mis-click, not speech
+const MIN_FINAL_SAMPLES = 16000 * 0.3;
 const PARTIAL_INTERVAL_MS = 1500;
 const SIM_WORD_MS = 210;
 const SIM_FINALIZE_MS = 650;
 const HINT_MS = 4500;
 
-const DOT = 2.5; // Inspora: 2.5px LEDs, 1.8px gap
-const DOT_STEP = 4.3;
-const LISTEN_GAIN = 1.5; // speech rarely saturates the analyser; lift it so the matrix uses its full height
-
-type Rgb = readonly [number, number, number];
-/** Inspora LED spectrum, swept horizontally: emerald, cyan, blue, violet, magenta, pink, coral, orange. */
-const LIVE_SPECTRUM: readonly Rgb[] = [
-  [16, 185, 129],
-  [34, 211, 238],
-  [59, 130, 246],
-  [139, 92, 246],
-  [217, 70, 239],
-  [236, 72, 153],
-  [251, 113, 133],
-  [251, 146, 60],
-];
-/** Cool sweep while the local model transcribes. */
-const THINK_SPECTRUM: readonly Rgb[] = [
-  [34, 211, 238],
-  [103, 232, 249],
-  [125, 211, 252],
-  [165, 180, 252],
-  [129, 140, 248],
-];
-const PEAK_TINT: Rgb = [129, 140, 248]; // violet-blue at the top of tall columns
-
-function spectrumAt(spec: readonly Rgb[], t: number): Rgb {
-  const u = ((t % 1) + 1) % 1;
-  const pos = u * spec.length;
-  const i = Math.floor(pos);
-  const a = spec[i % spec.length]!;
-  const b = spec[(i + 1) % spec.length]!;
-  const f = pos - i;
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-}
-
-function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
-  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-}
-
-const rgba = (c: Rgb, a: number) => `rgba(${c[0] | 0}, ${c[1] | 0}, ${c[2] | 0}, ${a.toFixed(3)})`;
-
-function ledHash(a: number, b: number): number {
-  const h = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
-  return h - Math.floor(h);
-}
-
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-/** Sessions should list server ids, but demo fixtures list names; accept either. */
 const isMcpOn = (enabled: readonly string[], server: { id: string; name: string }) =>
   enabled.includes(server.id) || enabled.includes(server.name);
 
 const joinText = (a: string, b: string) => [a.trim(), b.trim()].filter(Boolean).join(' ');
-
-const shortVoiceLabel = (label: string) => label.replace(/\s*\(English\)/, '');
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -147,12 +62,10 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// ---------------------------------------------------------------------------
-// Icons (Juice strokes)
-// ---------------------------------------------------------------------------
+const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, '');
 
 const ChevronIcon = () => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="6 9 12 15 18 9" />
   </svg>
 );
@@ -165,30 +78,19 @@ const CloseIcon = ({ size = 14 }: { size?: number }) => (
 );
 
 const CheckIcon = () => (
-  <svg className="iv-pop-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg className="iv-pop-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="20 6 9 17 4 12" />
   </svg>
 );
 
-const LockIcon = () => (
-  <svg className="iv-gate-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="Gated by PingOne">
-    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-  </svg>
-);
-
-// ---------------------------------------------------------------------------
-// Popover: portalled so `.iv-composer { overflow: hidden }` cannot clip it, anchored above the composer.
-// ---------------------------------------------------------------------------
-
 interface PopoverProps {
   readonly anchor: HTMLElement;
-  readonly title: string;
+  readonly label: string;
   readonly onClose: (returnFocus: boolean) => void;
   readonly children: ReactNode;
 }
 
-function Popover({ anchor, title, onClose, children }: PopoverProps) {
+function Popover({ anchor, label, onClose, children }: PopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
 
@@ -198,15 +100,15 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
       const box = anchor.closest('.iv-composer')?.getBoundingClientRect() ?? a;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const width = Math.min(ref.current?.offsetWidth ?? 300, vw - 24);
-      const popHeight = ref.current?.offsetHeight ?? 240;
+      const width = Math.min(ref.current?.offsetWidth ?? 220, vw - 24);
+      const popHeight = ref.current?.offsetHeight ?? 200;
       const left = Math.max(12, Math.min(a.left, vw - width - 12));
       const spaceAbove = box.top - 16;
       const spaceBelow = vh - box.bottom - 16;
-      if (spaceAbove >= Math.min(popHeight, 200) || spaceAbove >= spaceBelow) {
-        setPos({ left, bottom: vh - box.top + 8, maxHeight: Math.max(120, Math.min(420, spaceAbove)) });
+      if (spaceAbove >= Math.min(popHeight, 180) || spaceAbove >= spaceBelow) {
+        setPos({ left, bottom: vh - box.top + 8, maxHeight: Math.max(120, Math.min(360, spaceAbove)) });
       } else {
-        setPos({ left, top: box.bottom + 8, maxHeight: Math.max(120, Math.min(420, spaceBelow)) });
+        setPos({ left, top: box.bottom + 8, maxHeight: Math.max(120, Math.min(360, spaceBelow)) });
       }
     };
     place();
@@ -240,8 +142,7 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
   useEffect(() => {
     const items = ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]');
     const checked = ref.current?.querySelector<HTMLElement>('[role^="menuitem"][aria-checked="true"]');
-    const target = checked ?? items?.[0] ?? ref.current;
-    target?.focus();
+    (checked ?? items?.[0] ?? ref.current)?.focus();
   }, []);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -265,7 +166,7 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
       className="iv-pop"
       role="menu"
       tabIndex={-1}
-      aria-label={title}
+      aria-label={label}
       style={
         pos
           ? {
@@ -281,38 +182,34 @@ function Popover({ anchor, title, onClose, children }: PopoverProps) {
         if (next && !ref.current?.contains(next) && !anchor.contains(next)) onClose(false);
       }}
     >
-      <div className="iv-pop-title">{title}</div>
       {children}
     </div>,
     document.body,
   );
 }
 
-// ---------------------------------------------------------------------------
-// Composer
-// ---------------------------------------------------------------------------
-
-interface LedSpark {
-  x: number;
-  y: number;
-  vy: number;
-  life: number;
-  color: string;
+export interface VoiceComposerProps {
+  readonly onOpenOrgModal?: () => void;
 }
 
-export function VoiceComposer() {
+export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
   const { controller, vm } = useCockpit();
   const { composer, orgConfig } = vm.state;
   const session = vm.activeSession;
   const status = composer.voiceStatus;
   const listening = status === 'listening';
-  const busy = listening || status === 'transcribing';
+  const transcribing = status === 'transcribing';
+  const busy = listening || transcribing;
+
+  // Libraries.dev voice-glow microphone hook
+  const mic = useMicrophone();
 
   const [open, setOpen] = useState<{ id: PopoverId; anchor: HTMLElement } | null>(null);
   const [installed, setInstalled] = useState<Partial<Record<LocalVoiceModelId, boolean>>>({});
   const [sentHint, setSentHint] = useState(false);
+  const [engaged, setEngaged] = useState(false);
 
-  const waveRef = useRef<HTMLCanvasElement>(null);
+  const micBtnRef = useRef<HTMLButtonElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<VoiceAudioCapture | null>(null);
   const modeRef = useRef<CaptureMode>(null);
@@ -320,14 +217,26 @@ export function VoiceComposer() {
   const pendingFinalRef = useRef<string | null>(null);
   const partialReqIdsRef = useRef<Set<string>>(new Set());
   const localFilesRef = useRef<Map<string, File>>(new Map());
-  const tokenRef = useRef(0); // bumps on start/cancel so stale async work is ignored
-  const sttGenRef = useRef(0); // bumps when worker/model changes so stale worker callbacks are ignored
+  const tokenRef = useRef(0);
+  const sttGenRef = useRef(0);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   sessionIdRef.current = session?.id ?? null;
   const captureSessionIdRef = useRef<string | null>(null);
   const timersRef = useRef<{ words?: number; partial?: number; finalize?: number; hint?: number }>({});
-  const statusRef = useRef(status);
-  statusRef.current = status;
+  const simLevelRef = useRef(0);
+  const transcribingRef = useRef(false);
+  transcribingRef.current = transcribing;
+
+  const beamMotion = useCallback((): VoiceBeamMotion | null => {
+    if (!transcribingRef.current) return null;
+    const t = performance.now() * 0.0026;
+    return {
+      gather: 1,
+      offset: Math.sin(t) * 0.72,
+      stretch: 0.32,
+      heldLevel: 0.76,
+    };
+  }, []);
 
   const clearVoiceTimers = useCallback(() => {
     const t = timersRef.current;
@@ -337,7 +246,7 @@ export function VoiceComposer() {
     t.words = t.partial = t.finalize = undefined;
   }, []);
 
-  // Probe /models/<id>/installed.json for every local model so the pill and popover show real readiness.
+  // Probe local installed voice models
   useEffect(() => {
     let alive = true;
     for (const m of LOCAL_VOICE_MODELS) {
@@ -350,7 +259,31 @@ export function VoiceComposer() {
     };
   }, []);
 
-  // A reload can leave a persisted "listening" status with no microphone behind it.
+  // Drive VoiceBeam level smoothly during simulated listening and transcribing
+  useEffect(() => {
+    if ((!listening && !transcribing) || (listening && mic.stream)) {
+      simLevelRef.current = 0;
+      return;
+    }
+    let raf = 0;
+    const tick = (now: number) => {
+      if (transcribing) {
+        simLevelRef.current = 0.56 + 0.24 * Math.sin(now * 0.005);
+      } else {
+        const frame = generateSimulatedSpeechFrame(now, 16);
+        const peak = Math.max(...frame.bars);
+        simLevelRef.current = Math.min(1, 0.44 + peak * 0.72);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      simLevelRef.current = 0;
+    };
+  }, [listening, transcribing, mic.stream]);
+
+  // Reset stale persisted listening status on mount and dispose on unmount
   useEffect(() => {
     const s = controller.getSnapshot().state.composer.voiceStatus;
     if (s === 'listening' || s === 'transcribing') controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
@@ -366,7 +299,7 @@ export function VoiceComposer() {
     };
   }, [controller, clearVoiceTimers]);
 
-  // Cancel active capture or pending transcription if the user switches to a different agent session.
+  // Cancel active voice work if the user switches sessions
   useEffect(() => {
     if (captureSessionIdRef.current === null || captureSessionIdRef.current === (session?.id ?? null)) return;
     tokenRef.current += 1;
@@ -375,13 +308,14 @@ export function VoiceComposer() {
     pendingFinalRef.current = null;
     modeRef.current = null;
     captureSessionIdRef.current = null;
+    mic.stop();
     void captureRef.current?.dispose();
     captureRef.current = null;
     const s = controller.getSnapshot().state.composer.voiceStatus;
     if (s === 'listening' || s === 'transcribing') {
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
     }
-  }, [session?.id, controller, clearVoiceTimers]);
+  }, [session?.id, controller, clearVoiceTimers, mic]);
 
   const ensureStt = (): SttController | null => {
     if (sttRef.current) return sttRef.current;
@@ -420,6 +354,7 @@ export function VoiceComposer() {
             pendingFinalRef.current = null;
             modeRef.current = null;
             captureSessionIdRef.current = null;
+            mic.stop();
             void captureRef.current?.dispose();
             captureRef.current = null;
             sttRef.current?.dispose();
@@ -433,7 +368,7 @@ export function VoiceComposer() {
             });
             return;
           }
-          if (requestId !== pendingFinalRef.current) return; // a failed live partial is harmless
+          if (requestId !== pendingFinalRef.current) return;
           pendingFinalRef.current = null;
           captureSessionIdRef.current = null;
           controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '', voiceError: `Transcription failed: ${message}` });
@@ -470,21 +405,32 @@ export function VoiceComposer() {
     clearVoiceTimers();
     modeRef.current = 'pending';
     controller.updateComposer({ voiceStatus: 'listening', liveTranscript: '', voiceError: undefined });
+
+    const stream = await mic.start();
+    if (token !== tokenRef.current) {
+      mic.stop();
+      return;
+    }
+    if (!stream) {
+      startSimulatedDictation(token);
+      return;
+    }
+
     const capture = new VoiceAudioCapture();
     captureRef.current = capture;
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('No microphone API');
       await capture.start();
     } catch {
       if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
-      // No device or permission denied: keep the visualizer alive with simulated speech and demo dictation.
+      // VoiceBeam stays live on mic.stream; simulated dictation runs if PCM capture fails.
       if (token === tokenRef.current) startSimulatedDictation(token);
       return;
     }
     if (token !== tokenRef.current) {
       if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
+      mic.stop();
       return;
     }
     modeRef.current = 'live';
@@ -503,6 +449,7 @@ export function VoiceComposer() {
     const mode = modeRef.current;
     modeRef.current = null;
     partialReqIdsRef.current.clear();
+    mic.stop();
     if (mode === 'pending') {
       tokenRef.current += 1;
       clearVoiceTimers();
@@ -552,7 +499,7 @@ export function VoiceComposer() {
   }
 
   const toggleMic = () => {
-    if (status === 'transcribing') return;
+    if (transcribing) return;
     if (listening) void stopListening();
     else void startListening();
   };
@@ -565,6 +512,7 @@ export function VoiceComposer() {
       pendingFinalRef.current = null;
       modeRef.current = null;
       captureSessionIdRef.current = null;
+      mic.stop();
       void captureRef.current?.dispose();
       captureRef.current = null;
       controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
@@ -597,7 +545,7 @@ export function VoiceComposer() {
     if (e.nativeEvent.isComposing) return;
     if (e.key === 'Escape' && (busy || composer.draft || composer.voiceError)) {
       e.preventDefault();
-      cancel(); // cancels voice input, or clears the draft and any voice error
+      cancel();
       return;
     }
     if (e.key !== 'Enter' || e.shiftKey) return;
@@ -632,7 +580,6 @@ export function VoiceComposer() {
         voiceError: undefined,
       });
     }
-    closePopover(true);
   };
 
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
@@ -649,525 +596,346 @@ export function VoiceComposer() {
     e.target.value = '';
   };
 
-  // --- Waveform -------------------------------------------------------------
-  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  // Hover/focus wakes a faint calm glow while idle (Inspora frames 00:05 and 00:13).
-  const [engaged, setEngaged] = useState(false);
-
-  useEffect(() => {
-    const canvas = waveRef.current;
-    if (!canvas) return;
-    const sparks: LedSpark[] = [];
-    let raf = 0;
-    let heights: number[] = [];
-
-    const renderOnce = (now: number): boolean => {
-      const ctx = canvas.getContext('2d');
-      const rect = canvas.getBoundingClientRect();
-      if (!ctx || rect.width === 0) return false;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.round(rect.width * dpr);
-      const h = Math.round(rect.height * dpr);
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, rect.width, rect.height);
-
-      const s = statusRef.current;
-      const thinking = s === 'transcribing' || s === 'thinking';
-      if (s !== 'listening' && !thinking && !engaged) return false; // clean edge at rest
-
-      const cols = Math.floor(rect.width / DOT_STEP);
-      const rows = Math.floor(rect.height / DOT_STEP);
-      const half = Math.ceil(cols / 2) + 1;
-      let frame: VoiceVisualizerFrame;
-      let gain = 1;
-      let fade = 1;
-      if (s === 'listening') {
-        gain = LISTEN_GAIN;
-        const cap = captureRef.current;
-        const mode = modeRef.current;
-        if (mode === 'live' && cap) frame = cap.readFrame(now, half);
-        else if (mode === 'simulated') frame = generateSimulatedSpeechFrame(now, half);
-        else frame = generateThinkingFrame(now, half);
-      } else if (thinking) {
-        frame = generateThinkingFrame(now, half);
-        gain = 0.8;
-      } else {
-        frame = generateThinkingFrame(now * 0.5, half); // calm idle ripple on hover/focus
-        gain = 0.28;
-        fade = 0.45;
-      }
-
-      // Mountain silhouette: the lowest (loudest) bins sit at a slowly drifting centre and the higher
-      // bins spread outward, under a soft bell envelope, then a 3-tap smooth.
-      const centre = cols * (0.5 + 0.1 * Math.sin(now / 2300));
-      const raw: number[] = [];
-      for (let c = 0; c < cols; c += 1) {
-        const off = (c - centre) / (cols / 2);
-        const d = Math.min(1, Math.abs(off));
-        const idx = Math.min(half - 1, Math.round(d * (half - 1)) + (off > 0 ? 1 : 0));
-        const env = Math.exp(-d * d * 2.4) * 0.88 + 0.12;
-        raw.push((frame.bars[idx] ?? 0) * env * gain);
-      }
-      heights = raw.map((v, c) => {
-        const sm = ((raw[c - 1] ?? v) + v * 2 + (raw[c + 1] ?? v)) / 4;
-        return Math.min(rows, Math.pow(sm, 0.6) * rows); // lift quiet speech into a visible mound
-      });
-
-      const spectrum = thinking ? THINK_SPECTRUM : LIVE_SPECTRUM;
-      const drift = thinking ? now / 2600 : now / 9000;
-      const colorAt = (c: number): Rgb => spectrumAt(spectrum, c / cols + drift);
-      const flicker = Math.floor(now / 90);
-
-      // Ambient LED bloom painted under the silhouette.
-      ctx.globalCompositeOperation = 'lighter';
-      for (let c = 2; c < cols; c += 5) {
-        const hc = heights[c] ?? 0;
-        if (hc < 0.6) continue;
-        const x = c * DOT_STEP + DOT / 2;
-        const radius = hc * DOT_STEP * 1.5 + 12;
-        const g = ctx.createRadialGradient(x, rect.height, 0, x, rect.height, radius);
-        g.addColorStop(0, rgba(colorAt(c), 0.2 * fade));
-        g.addColorStop(1, rgba(colorAt(c), 0));
-        ctx.fillStyle = g;
-        ctx.fillRect(x - radius, rect.height - radius, radius * 2, radius);
-      }
-
-      // LED dots: white-hot core at the base of loud columns, spectrum colour above, violet-blue at the peaks.
-      for (let c = 0; c < cols; c += 1) {
-        const hc = heights[c] ?? 0;
-        const lit = Math.max(1, Math.ceil(hc));
-        const base = colorAt(c);
-        const intensity = hc / Math.max(1, rows);
-        for (let r = 0; r < lit; r += 1) {
-          const u = r / Math.max(1, hc); // 0 at the bottom, 1 at the column top
-          if (r > 0 && ledHash(c + flicker * 0.13, r) > 1 - u * u * 0.55) continue; // dither the crest
-          if (r === 0 && hc < 1 && ledHash(c, flicker) > 0.55 + intensity) continue; // sparse baseline
-          let col = mixRgb(base, PEAK_TINT, Math.max(0, u - 0.55) * (thinking ? 0.3 : 0.9));
-          const core = thinking ? 0 : Math.max(0, 1 - r / 3) * Math.min(1, intensity * 2.2);
-          col = mixRgb(col, [255, 255, 255], core * 0.85);
-          const alpha = (0.4 + 0.6 * (1 - u * 0.65)) * fade * (r === 0 && hc < 1 ? 0.45 : 1);
-          ctx.fillStyle = rgba(col, Math.min(1, alpha));
-          ctx.fillRect(c * DOT_STEP, rect.height - (r + 1) * DOT_STEP + (DOT_STEP - DOT), DOT, DOT);
-        }
-      }
-      ctx.globalCompositeOperation = 'source-over';
-
-      // Single-dot sparks lift off energetic peaks.
-      if (!reducedMotion && s === 'listening') {
-        for (const sp of frame.sparks) {
-          if (sparks.length >= 40) break;
-          if (sp.intensity < 0.3 || Math.random() > 0.3) continue;
-          const c = Math.round(centre + (Math.random() < 0.5 ? -1 : 1) * (sp.col / half) * (cols / 2));
-          if (c < 0 || c >= cols) continue;
-          sparks.push({
-            x: c * DOT_STEP,
-            y: rect.height - (Math.ceil(heights[c] ?? 0) + 2) * DOT_STEP,
-            vy: -(0.25 + sp.intensity * 0.6),
-            life: 0.55 + 0.4 * sp.intensity,
-            color: rgba(colorAt(c), 1),
-          });
-        }
-      }
-      for (let i = sparks.length - 1; i >= 0; i -= 1) {
-        const p = sparks[i]!;
-        p.y += p.vy;
-        p.life *= 0.93;
-        if (p.life < 0.05 || p.y < -DOT) {
-          sparks.splice(i, 1);
-          continue;
-        }
-        ctx.fillStyle = p.color;
-        ctx.globalAlpha = p.life * 0.8;
-        ctx.fillRect(p.x, Math.round(p.y / DOT_STEP) * DOT_STEP + (DOT_STEP - DOT), DOT, DOT);
-      }
-      ctx.globalAlpha = 1;
-      return true;
-    };
-
-    if (reducedMotion) {
-      renderOnce(0);
-      const ro = new ResizeObserver(() => renderOnce(0));
-      ro.observe(canvas);
-      return () => ro.disconnect();
-    }
-    const tick = (now: number) => {
-      raf = renderOnce(now) ? requestAnimationFrame(tick) : 0;
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [reducedMotion, status, engaged]);
-
-  // --- Derived labels -------------------------------------------------------
   const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
-  const harnessMode = session?.harnessMode ?? 'gate-enforced';
   const mcpServers = orgConfig.importedSetup.mcpServers;
   const activeMcp = session ? mcpServers.filter((s) => isMcpOn(session.enabledMcpServers, s)).length : 0;
+  const activeSelectableTools = session
+    ? SELECTABLE_TOOLS.filter((t) => session.allowedTools.includes(t.id)).length
+    : 0;
+  const activeToolsCount = activeSelectableTools + activeMcp;
   const voiceSpec = getLocalVoiceModel(composer.voiceModelId);
-  const voiceSuffix =
-    composer.voiceModelStatus === 'downloading'
-      ? `· Downloading ${composer.voiceModelProgress}%`
-      : composer.voiceModelStatus === 'loading'
-        ? '· Loading'
-        : composer.voiceModelStatus === 'error'
-          ? '· Error'
-          : installed[voiceSpec.id] === true
-            ? '· Local Ready'
-            : installed[voiceSpec.id] === false
-              ? '· Download'
-              : '· Local';
 
   const inputValue = busy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
-  const placeholder = listening ? 'Listening...' : status === 'transcribing' ? 'Thinking...' : 'Ask me anything...';
+  const placeholder = listening ? 'Listening...' : transcribing ? 'Transcribing...' : 'Ask anything...';
   const showCardHint = sentHint || CARD_ANSWER_WORDS.test(composer.draft);
   const attachedIds = new Set(composer.attachments.map((a) => a.id));
   const canSend = Boolean(session) && !busy && composer.draft.trim().length > 0;
 
   return (
-    <div
-      className="iv-composer"
-      data-voice={status}
-      onPointerEnter={() => setEngaged(true)}
-      onPointerLeave={() => setEngaged(false)}
-      onFocus={() => setEngaged(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false);
-      }}
+    <VoiceBeam
+      className="iv-beam-host"
+      type="default"
+      look="dither"
+      colorVariant={transcribing ? 'ice' : 'colorful'}
+      theme="dark"
+      stream={listening ? mic.stream : null}
+      level={listening && mic.stream ? undefined : () => simLevelRef.current}
+      motion={transcribing ? beamMotion : null}
+      active={busy || engaged}
+      idle={listening ? 0.42 : transcribing ? 0.45 : engaged ? 0.14 : 0}
+      reach={1.65}
+      spread={1.2}
+      brightness={1.35}
+      saturation={1.2}
+      strength={1}
+      pixelGlow={0.68}
+      pixelDust={1.35}
+      pixelMagnet={0.75}
+      pixelExitTarget={micBtnRef.current}
     >
-      {composer.attachments.length > 0 ? (
-        <div className="iv-attachments">
-          {composer.attachments.map((a) => (
-            <span key={a.id} className="iv-attachment">
-              <span className="iv-att-kind">{KIND_LABEL[a.kind]}</span>
-              <span className="iv-att-name" title={a.name}>
-                {a.name}
+      <div
+        className="iv-composer"
+        data-voice={status}
+        onPointerEnter={() => setEngaged(true)}
+        onPointerLeave={() => setEngaged(false)}
+        onFocus={() => setEngaged(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false);
+        }}
+      >
+        {composer.attachments.length > 0 && (
+          <div className="iv-attachments">
+            {composer.attachments.map((a) => (
+              <span key={a.id} className="iv-attachment">
+                <span className="iv-att-name" title={a.name}>{a.name}</span>
+                <button
+                  type="button"
+                  className="iv-att-remove"
+                  aria-label={`Remove ${a.name}`}
+                  onClick={() => {
+                    localFilesRef.current.delete(a.id);
+                    controller.removeAttachment(a.id);
+                  }}
+                >
+                  <CloseIcon size={10} />
+                </button>
               </span>
-              <span className="iv-att-size">{a.sizeLabel}</span>
-              <button
-                type="button"
-                className="iv-att-remove"
-                aria-label={`Remove ${a.name}`}
-                onClick={() => {
-                  localFilesRef.current.delete(a.id);
-                  controller.removeAttachment(a.id);
-                }}
-              >
-                <CloseIcon size={10} />
-              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="iv-input-area">
+          {transcribing && (
+            <span className="iv-input-orb" aria-hidden="true">
+              <ThinkingOrb state="composing" size={20} theme="dark" />
             </span>
-          ))}
-        </div>
-      ) : null}
-
-      <div className="iv-input-area">
-        <input
-          className="iv-input"
-          type="text"
-          placeholder={placeholder}
-          aria-label="Prompt or live voice transcription"
-          value={inputValue}
-          readOnly={busy}
-          onChange={(e) => controller.updateComposer({ draft: e.target.value })}
-          onKeyDown={onInputKeyDown}
-        />
-      </div>
-
-      {composer.voiceError ? (
-        <div className="iv-hint is-error" role="status">
-          {composer.voiceError}
-        </div>
-      ) : showCardHint ? (
-        <div className="iv-hint" role="status">
-          <span className="iv-hint-dot" aria-hidden="true" />
-          Typed text never answers a card. Use the card's own buttons to approve, deny or choose.
-        </div>
-      ) : null}
-
-      <div className="iv-controls">
-        <div className="iv-left">
-          <button
-            className="iv-round"
-            type="button"
-            title="Attach file"
-            aria-label="Attach file"
-            aria-haspopup="menu"
-            aria-expanded={open?.id === 'attach'}
-            onClick={togglePopover('attach')}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-          </button>
-
-          <button
-            className="iv-pill"
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={open?.id === 'model'}
-            disabled={!session}
-            onClick={togglePopover('model')}
-          >
-            {modelSpec.label}
-            <ChevronIcon />
-          </button>
-
-          <button
-            className="iv-pill"
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={open?.id === 'harness'}
-            disabled={!session}
-            onClick={togglePopover('harness')}
-          >
-            {HARNESS_CHIP_LABEL[harnessMode]}
-            <ChevronIcon />
-          </button>
-
-          <button
-            className="iv-pill"
-            type="button"
-            title="MCP Tools"
-            aria-haspopup="menu"
-            aria-expanded={open?.id === 'mcp'}
-            disabled={!session}
-            onClick={togglePopover('mcp')}
-          >
-            MCP
-            {activeMcp > 0 ? <span className="iv-pill-count">{activeMcp}</span> : null}
-          </button>
-
-          <button
-            className="iv-pill is-voice"
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={open?.id === 'voice'}
-            onClick={togglePopover('voice')}
-          >
-            <span className={installed[voiceSpec.id] ? 'iv-ready-dot on' : 'iv-ready-dot'} aria-hidden="true" />
-            {shortVoiceLabel(voiceSpec.label)} <span className="iv-pill-dim">{voiceSuffix}</span>
-          </button>
+          )}
+          <input
+            className="iv-input"
+            type="text"
+            placeholder={placeholder}
+            aria-label="Prompt or voice transcription"
+            value={inputValue}
+            readOnly={busy}
+            onChange={(e) => controller.updateComposer({ draft: e.target.value })}
+            onKeyDown={onInputKeyDown}
+          />
         </div>
 
-        <div className="iv-right">
-          {busy ? (
-            <>
-              <button
-                className="iv-round"
-                type="button"
-                id="micToggle"
-                aria-label={listening ? 'Stop listening' : 'Transcribing'}
-                aria-pressed={listening}
-                disabled={status === 'transcribing'}
-                onClick={toggleMic}
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
-                  <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
-                  <line x1="12" y1="18.5" x2="12" y2="21.5" />
-                </svg>
-              </button>
-              <button className="iv-round" type="button" id="cancelVoice" aria-label="Cancel voice input" onClick={cancel}>
-                <CloseIcon size={15} />
-              </button>
-            </>
-          ) : (
-            <>
-              {canSend ? (
+        {composer.voiceError ? (
+          <div className="iv-hint is-error" role="status">{composer.voiceError}</div>
+        ) : showCardHint ? (
+          <div className="iv-hint" role="status">
+            Use the card buttons to approve, deny, or choose.
+          </div>
+        ) : null}
+
+        <div className="iv-controls">
+          <div className="iv-left">
+            <button
+              className="iv-round iv-plus"
+              type="button"
+              title="Attach"
+              aria-label="Attach file"
+              aria-haspopup="menu"
+              aria-expanded={open?.id === 'attach'}
+              onClick={togglePopover('attach')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
+
+            <button
+              className="iv-link-btn"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={open?.id === 'model'}
+              disabled={!session}
+              onClick={togglePopover('model')}
+            >
+              <span>{shortModelLabel(modelSpec.label)}</span>
+              <ChevronIcon />
+            </button>
+
+            <button
+              className="iv-link-btn"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={open?.id === 'tools'}
+              disabled={!session}
+              onClick={togglePopover('tools')}
+            >
+              <span>Tools{activeToolsCount > 0 ? ` · ${activeToolsCount}` : ''}</span>
+              <ChevronIcon />
+            </button>
+          </div>
+
+          <Liquid
+            className="iv-right-goo"
+            blur={7}
+            contrast={20}
+            fill="#ffffff"
+            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+          >
+            {canSend && (
+              <Liquid.Item morph={{ shape: true }} transition="bouncy">
                 <button className="iv-send" type="button" aria-label="Send prompt" onClick={send}>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <line x1="12" y1="19" x2="12" y2="5" />
                     <polyline points="5 12 12 5 19 12" />
                   </svg>
                 </button>
-              ) : null}
+              </Liquid.Item>
+            )}
+            <Liquid.Item morph={{ shape: true }} transition="bouncy">
               <button
-                className="iv-round"
+                ref={micBtnRef}
+                className="iv-round iv-goo-btn"
                 type="button"
                 id="micToggle"
-                aria-label="Start voice input"
-                aria-pressed={false}
+                aria-label={listening ? 'Stop listening' : transcribing ? 'Transcribing' : 'Start voice input'}
+                aria-pressed={listening}
+                disabled={transcribing}
                 onClick={toggleMic}
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <line x1="6" y1="10" x2="6" y2="14" />
-                  <line x1="10" y1="6.5" x2="10" y2="17.5" />
-                  <line x1="14" y1="8.5" x2="14" y2="15.5" />
-                  <line x1="18" y1="10.5" x2="18" y2="13.5" />
-                </svg>
+                {busy ? (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
+                    <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
+                    <line x1="12" y1="18.5" x2="12" y2="21.5" />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <line x1="6" y1="10" x2="6" y2="14" />
+                    <line x1="10" y1="6.5" x2="10" y2="17.5" />
+                    <line x1="14" y1="8.5" x2="14" y2="15.5" />
+                    <line x1="18" y1="10.5" x2="18" y2="13.5" />
+                  </svg>
+                )}
               </button>
-            </>
-          )}
+            </Liquid.Item>
+            {busy && (
+              <Liquid.Item morph={{ shape: true }} transition="bouncy">
+                <button
+                  className="iv-round iv-goo-btn"
+                  type="button"
+                  id="cancelVoice"
+                  aria-label="Cancel voice input"
+                  onClick={cancel}
+                >
+                  <CloseIcon size={14} />
+                </button>
+              </Liquid.Item>
+            )}
+          </Liquid>
         </div>
-      </div>
 
-      <canvas className="iv-wave" id="voiceWaveform" ref={waveRef} role="img" aria-label="Live multicolor dot-matrix LED voice waveform" />
-      <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
+        <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
 
-      {open?.id === 'attach' ? (
-        <Popover anchor={open.anchor} title="Attach" onClose={closePopover}>
-          {DEMO_ATTACHMENTS.map(({ attachment, title, sub }) => {
-            const on = attachedIds.has(attachment.id);
-            return (
-              <button
-                key={attachment.id}
-                type="button"
-                className="iv-pop-item"
-                role="menuitemcheckbox"
-                aria-checked={on}
-                onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
-              >
-                <span className="pop-label">{title}</span>
-                <span className="pop-sub">
-                  {sub} · <span className="mono">{attachment.name}</span>
-                </span>
-                <span className="pop-right">
-                  <span className="iv-pop-badge">{attachment.sizeLabel}</span>
-                  {on ? <CheckIcon /> : null}
-                </span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            className="iv-pop-item"
-            role="menuitem"
-            onClick={() => {
-              closePopover(false);
-              fileRef.current?.click();
-            }}
-          >
-            <span className="pop-label">Choose local file…</span>
-            <span className="pop-sub">Attach a file from this computer</span>
-          </button>
-        </Popover>
-      ) : null}
-
-      {open?.id === 'model' && session ? (
-        <Popover anchor={open.anchor} title="Model" onClose={closePopover}>
-          {CLAUDE_MODELS.map((m) => (
+        {open?.id === 'attach' && (
+          <Popover anchor={open.anchor} label="Attach" onClose={closePopover}>
+            {DEMO_ATTACHMENTS.map(({ attachment, title }) => {
+              const on = attachedIds.has(attachment.id);
+              return (
+                <button
+                  key={attachment.id}
+                  type="button"
+                  className="iv-pop-item"
+                  role="menuitemcheckbox"
+                  aria-checked={on}
+                  onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
+                >
+                  <span className="pop-label">{title}</span>
+                  <span className="pop-right">{on ? <CheckIcon /> : null}</span>
+                </button>
+              );
+            })}
+            <div className="iv-pop-sep" />
             <button
-              key={m.id}
               type="button"
               className="iv-pop-item"
-              role="menuitemradio"
-              aria-checked={m.id === session.model}
+              role="menuitem"
               onClick={() => {
-                controller.updateSessionModel(session.id, m.id);
-                closePopover(true);
+                closePopover(false);
+                fileRef.current?.click();
               }}
             >
-              <span className="pop-label">{m.label}</span>
-              <span className="pop-sub">{m.description}</span>
-              <span className="pop-right">
-                <span className="iv-pop-badge">{Math.round(m.contextWindowTokens / 1_000_000)}M ctx</span>
-                <span className={m.speedTier === 'fast' ? 'iv-pop-badge green' : m.speedTier === 'deep' ? 'iv-pop-badge amber' : 'iv-pop-badge'}>
-                  {SPEED_LABEL[m.speedTier]}
-                </span>
-              </span>
+              <span className="pop-label">Local file…</span>
             </button>
-          ))}
-        </Popover>
-      ) : null}
+          </Popover>
+        )}
 
-      {open?.id === 'harness' && session ? (
-        <Popover anchor={open.anchor} title="Harness mode" onClose={closePopover}>
-          {AGENT_HARNESS_MODES.map((h) => (
-            <button
-              key={h.id}
-              type="button"
-              className="iv-pop-item"
-              role="menuitemradio"
-              aria-checked={h.id === session.harnessMode}
-              onClick={() => {
-                controller.updateSessionHarnessMode(session.id, h.id);
-                closePopover(true);
-              }}
-            >
-              <span className="pop-label">{HARNESS_CHIP_LABEL[h.id]}</span>
-              <span className="pop-sub">{h.description}</span>
-              <span className="pop-right">{h.id === session.harnessMode ? <CheckIcon /> : null}</span>
-            </button>
-          ))}
-        </Popover>
-      ) : null}
-
-      {open?.id === 'mcp' && session ? (
-        <Popover anchor={open.anchor} title={`MCP servers · ${activeMcp} on`} onClose={closePopover}>
-          {mcpServers.length === 0 ? <div className="iv-pop-item pop-sub">No MCP servers imported.</div> : null}
-          {mcpServers.map((s) => {
-            const on = isMcpOn(session.enabledMcpServers, s);
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className="iv-pop-item"
-                role="menuitemcheckbox"
-                aria-checked={on}
-                onClick={() => {
-                  if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
-                  for (const key of new Set([s.id, s.name])) {
-                    if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
-                  }
-                }}
-              >
-                <span className="pop-label">
-                  {s.gatedByPingOne ? <LockIcon /> : null}
-                  {s.name}
-                </span>
-                <span className="pop-sub mono" title={s.endpointOrCommand}>
-                  {s.transport} · {s.endpointOrCommand}
-                </span>
-                <span className="pop-right">
-                  {s.gatedByPingOne ? <span className="iv-pop-badge green">PingOne Gate</span> : null}
-                  <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                </span>
-              </button>
-            );
-          })}
-        </Popover>
-      ) : null}
-
-      {open?.id === 'voice' ? (
-        <Popover anchor={open.anchor} title={busy ? 'Local voice model (stop recording to switch)' : 'Local voice model'} onClose={closePopover}>
-          {LOCAL_VOICE_MODELS.map((m) => {
-            const ok = installed[m.id];
-            return (
+        {open?.id === 'model' && session && (
+          <Popover anchor={open.anchor} label="Model" onClose={closePopover}>
+            {CLAUDE_MODELS.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 className="iv-pop-item"
                 role="menuitemradio"
-                aria-checked={m.id === composer.voiceModelId}
-                disabled={busy}
-                onClick={() => selectVoiceModel(m.id)}
+                aria-checked={m.id === session.model}
+                onClick={() => {
+                  controller.updateSessionModel(session.id, m.id);
+                  closePopover(true);
+                }}
               >
-                <span className="pop-label">{m.label}</span>
-                <span className="pop-sub">
-                  {m.license} · ~{m.approxSizeMb} MB · {m.description}
-                </span>
-                <span className="pop-right">
-                  <span className={ok ? 'iv-pop-badge green' : 'iv-pop-badge'}>
-                    {ok === undefined ? 'Checking' : ok ? 'Installed' : 'Download'}
-                  </span>
-                  {m.id === composer.voiceModelId ? <CheckIcon /> : null}
-                </span>
+                <span className="pop-label">{shortModelLabel(m.label)}</span>
+                <span className="pop-right">{m.id === session.model ? <CheckIcon /> : null}</span>
               </button>
-            );
-          })}
-        </Popover>
-      ) : null}
-    </div>
+            ))}
+          </Popover>
+        )}
+
+        {open?.id === 'tools' && session && (
+          <Popover anchor={open.anchor} label="Tools" onClose={closePopover}>
+            {SELECTABLE_TOOLS.map((t) => {
+              const on = session.allowedTools.includes(t.id);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="iv-pop-item"
+                  role="menuitemcheckbox"
+                  aria-checked={on}
+                  onClick={() => controller.toggleSessionTool(session.id, t.id)}
+                >
+                  <span className="pop-label">{t.label}</span>
+                  <span className="pop-right">
+                    <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                  </span>
+                </button>
+              );
+            })}
+
+            {mcpServers.length > 0 && (
+              <>
+                <div className="iv-pop-sep" />
+                {mcpServers.map((s) => {
+                  const on = isMcpOn(session.enabledMcpServers, s);
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="iv-pop-item"
+                      role="menuitemcheckbox"
+                      aria-checked={on}
+                      onClick={() => {
+                        if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
+                        for (const key of new Set([s.id, s.name])) {
+                          if (session.enabledMcpServers.includes(key)) controller.toggleSessionMcpServer(session.id, key);
+                        }
+                      }}
+                    >
+                      <span className="pop-label">{s.name}</span>
+                      <span className="pop-right">
+                        <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
+            <div className="iv-pop-sep" />
+            {LOCAL_VOICE_MODELS.map((m) => {
+              const active = m.id === voiceSpec.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="iv-pop-item"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  disabled={busy}
+                  onClick={() => selectVoiceModel(m.id)}
+                >
+                  <span className="pop-label">{m.label.replace(/\s*\(English\)/, '')}</span>
+                  <span className="pop-right">{active ? <CheckIcon /> : null}</span>
+                </button>
+              );
+            })}
+
+            {onOpenOrgModal && (
+              <>
+                <div className="iv-pop-sep" />
+                <button
+                  type="button"
+                  className="iv-pop-item"
+                  role="menuitem"
+                  onClick={() => {
+                    closePopover(false);
+                    onOpenOrgModal();
+                  }}
+                >
+                  <span className="pop-label">Import MCP…</span>
+                </button>
+              </>
+            )}
+          </Popover>
+        )}
+      </div>
+    </VoiceBeam>
   );
 }

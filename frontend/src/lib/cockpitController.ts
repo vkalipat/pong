@@ -97,11 +97,13 @@ export interface CockpitViewModel {
 
 export interface CreateAgentFormInput {
   readonly name: string;
+  readonly displayTitle?: string;
   readonly crewTemplate: CrewTemplateId;
   readonly role?: 'captain' | 'worker';
   readonly model?: ClaudeModelId;
   readonly environment?: string;
   readonly slackChannels?: readonly string[];
+  readonly allowedTools?: readonly string[];
 }
 
 function defaultContextSlices(): ContextSlice[] {
@@ -325,21 +327,31 @@ export class CockpitController {
   createAgent(input: CreateAgentFormInput): AgentSession {
     const created = this.store.createAgentSession({
       name: input.name.trim() || 'Ping Agent',
+      displayTitle: input.displayTitle,
       crewTemplate: input.crewTemplate,
       role: input.role ?? 'captain',
       model: input.model,
       environment: input.environment,
       slackChannels: input.slackChannels,
+      allowedTools: input.allowedTools,
     });
     this.setTelemetry({
       tracks: [
-        { id: `trk-${created.id}`, label: `captain · ${created.name.toLowerCase().slice(0, 18)}`, pct: 100, tone: 'green', durationSec: 0.4 },
+        { id: `trk-${created.id}`, label: `agent · ${created.name.toLowerCase().slice(0, 18)}`, pct: 100, tone: 'green', durationSec: 0.4 },
         { id: `trk-slack-${created.id}`, label: `slack · ${created.slackHandle}`, pct: 100, tone: 'green', durationSec: 0.2 },
         ...this.telemetry.tracks.slice(0, 2),
       ],
-      lastNotice: `Created ${created.name} (${created.slackHandle}) with halftone scene #${created.backgroundIndex}`,
+      lastNotice: `Created ${created.displayTitle ?? created.name}`,
     });
     return created;
+  }
+
+  renameSession(sessionId: string, title: string): void {
+    this.store.renameSession(sessionId, title);
+  }
+
+  toggleSessionTool(sessionId: string, toolId: string): void {
+    this.store.toggleSessionTool(sessionId, toolId);
   }
 
   setSessionBackground(sessionId: string, index: number): void {

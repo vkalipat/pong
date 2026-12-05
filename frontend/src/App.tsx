@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Liquid } from 'liquid-gooey';
 import {
   CockpitControllerContext,
   createCockpitController,
@@ -6,12 +7,18 @@ import {
   type CockpitController,
 } from './lib/cockpitController';
 import {
+  BrowserPane,
+  CommandTPicker,
   CrewsView,
+  DiffPane,
   HalftoneBackdrop,
   NeedsYouView,
   SessionSidebar,
+  TerminalPane,
   TopBar,
   TrailView,
+  type WorkspaceTab,
+  type WorkspaceTabKind,
 } from './components/views';
 import {
   NewAgentModal,
@@ -34,80 +41,289 @@ const INSPECTOR_FILTERS: readonly { readonly id: InspectorFilter; readonly label
   { id: 'context', label: 'Context' },
 ];
 
-/** True when a key press belongs to a text field and must not trigger shell shortcuts. */
+const INITIAL_TABS: readonly WorkspaceTab[] = [{ id: 'tab-agent', kind: 'agent', label: 'Agent' }];
+const LEFT_MIN = 188;
+const LEFT_MAX = 380;
+const RIGHT_MIN = 332;
+const RIGHT_MAX = 540;
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
 function CockpitShell() {
   const { vm } = useCockpit();
   const [openModal, setOpenModal] = useState<ActiveModal>(null);
+  const [cmdTOpen, setCmdTOpen] = useState(false);
   const [filter, setFilter] = useState<InspectorFilter>('all');
 
-  // Hoplite's `C` shortcut: open New agent from anywhere outside a text field or open dialog/menu.
+  // Workspace tabs (Command-T adds Agent / Terminal / Diff / Browser)
+  const [tabs, setTabs] = useState<readonly WorkspaceTab[]>(INITIAL_TABS);
+  const [activeTabId, setActiveTabId] = useState<string>('tab-agent');
+  const tabSeqRef = useRef(1);
+
+  // Resizable & collapsible left and right frosted sidebars
+  const [leftWidth, setLeftWidth] = useState(248);
+  const [rightWidth, setRightWidth] = useState(404);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [draggingSide, setDraggingSide] = useState<'left' | 'right' | null>(null);
+
+  // Liquid moving-droplet pill measurement for inspector filter tabs
+  const filterWrapRef = useRef<HTMLDivElement>(null);
+  const [filterPill, setFilterPill] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
+
   useEffect(() => {
-    if (openModal) return;
+    const measure = () => {
+      const wrap = filterWrapRef.current;
+      const btn = wrap?.querySelector<HTMLButtonElement>(`[data-filter="${filter}"]`);
+      if (!wrap || !btn) return;
+      setFilterPill({ left: btn.offsetLeft, width: btn.offsetWidth });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [filter, rightWidth, rightOpen]);
+
+  const openOrFocusTab = useCallback((kind: WorkspaceTabKind) => {
+    setCmdTOpen(false);
+    if (kind === 'agent') {
+      setActiveTabId('tab-agent');
+      return;
+    }
+    const existing = tabs.find((t) => t.kind === kind);
+    if (existing) {
+      setActiveTabId(existing.id);
+      return;
+    }
+    const nextId = `tab-${kind}-${++tabSeqRef.current}`;
+    const label = kind === 'terminal' ? 'Terminal' : kind === 'diff' ? 'Diff' : 'Browser';
+    setTabs((prev) => [...prev, { id: nextId, kind, label }]);
+    setActiveTabId(nextId);
+  }, [tabs]);
+
+  const closeTab = useCallback((id: string) => {
+    if (id === 'tab-agent') return;
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) {
+        setActiveTabId(next[next.length - 1]?.id ?? 'tab-agent');
+      }
+      return next;
+    });
+  }, [activeTabId]);
+
+  // Global shortcuts: Command+T (or Alt+T fallback) opens tab launcher; C opens New Agent.
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'c' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isTypingTarget(e.target)) return;
-      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
-      e.preventDefault();
-      setOpenModal('new-agent');
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey || e.altKey) && !e.shiftKey && key === 't') {
+        e.preventDefault();
+        setOpenModal(null);
+        setCmdTOpen((o) => !o);
+        return;
+      }
+      if (openModal || cmdTOpen) return;
+      if (key === 'c' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (isTypingTarget(e.target)) return;
+        if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+        e.preventDefault();
+        setOpenModal('new-agent');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [openModal]);
+  }, [openModal, cmdTOpen]);
+
+  const startResize = (side: 'left' | 'right') => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    setDraggingSide(side);
+    const startX = e.clientX;
+    const startWidth = side === 'left' ? leftWidth : rightWidth;
+    if (side === 'left' && !leftOpen) setLeftOpen(true);
+    if (side === 'right' && !rightOpen) setRightOpen(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (side === 'left') {
+        const next = startWidth + dx;
+        if (next < 120) {
+          setLeftOpen(false);
+        } else {
+          setLeftOpen(true);
+          setLeftWidth(clamp(next, LEFT_MIN, LEFT_MAX));
+        }
+      } else {
+        const next = startWidth - dx;
+        if (next < 210) {
+          setRightOpen(false);
+        } else {
+          setRightOpen(true);
+          setRightWidth(clamp(next, RIGHT_MIN, RIGHT_MAX));
+        }
+      }
+    };
+    const onUp = () => {
+      setDraggingSide(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]!;
+  const gridCols = `${leftOpen ? `${leftWidth}px` : '0px'} minmax(0, 1fr) ${rightOpen ? `${rightWidth}px` : '0px'}`;
 
   return (
-    <div className="hl-tray">
+    <div
+      className={`hl-tray${draggingSide ? ' is-resizing' : ''}`}
+      style={{ gridTemplateColumns: gridCols }}
+    >
       <HalftoneBackdrop />
 
-      <SessionSidebar
-        onOpenNewAgent={() => setOpenModal('new-agent')}
-        onOpenOrgModal={() => setOpenModal('org')}
-        onOpenSlackModal={() => setOpenModal('slack')}
-      />
+      <div className={`hl-pane-slot left${leftOpen ? '' : ' is-collapsed'}`}>
+        {leftOpen && (
+          <SessionSidebar
+            onOpenNewAgent={() => setOpenModal('new-agent')}
+            onOpenOrgModal={() => setOpenModal('org')}
+            onOpenSlackModal={() => setOpenModal('slack')}
+          />
+        )}
+        <div
+          className={`hl-splitter left${draggingSide === 'left' ? ' is-active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize agents panel"
+          onPointerDown={startResize('left')}
+          onDoubleClick={() => setLeftOpen((o) => !o)}
+        >
+          <button
+            type="button"
+            className={`hl-edge-toggle${leftOpen ? '' : ' is-closed'}`}
+            aria-label={leftOpen ? 'Close agents panel' : 'Open agents panel'}
+            title={leftOpen ? 'Close agents panel' : 'Open agents panel'}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setLeftOpen((o) => !o)}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {leftOpen ? <polyline points="15 18 9 12 15 6" /> : <polyline points="9 18 15 12 9 6" />}
+            </svg>
+          </button>
+        </div>
+      </div>
 
       <main className="hl-chat" aria-label="Active agent workspace">
-        <TopBar onOpenSlackModal={() => setOpenModal('slack')} />
+        <TopBar
+          tabs={tabs}
+          activeTabId={activeTab.id}
+          onSelectTab={setActiveTabId}
+          onCloseTab={closeTab}
+          onOpenCommandT={() => setCmdTOpen(true)}
+        />
         <div className="hl-chat-scroll">
-          {vm.state.activeView === 'needs-you' && <NeedsYouView />}
-          {vm.state.activeView === 'crews' && <CrewsView />}
-          {vm.state.activeView === 'trail' && <TrailView />}
+          {activeTab.kind === 'agent' && (
+            <>
+              {vm.state.activeView === 'needs-you' && <NeedsYouView />}
+              {vm.state.activeView === 'crews' && <CrewsView />}
+              {vm.state.activeView === 'trail' && <TrailView />}
+            </>
+          )}
+          {activeTab.kind === 'terminal' && <TerminalPane />}
+          {activeTab.kind === 'diff' && <DiffPane />}
+          {activeTab.kind === 'browser' && <BrowserPane />}
         </div>
-        <div className="hl-chat-composer">
-          <VoiceComposer />
-        </div>
+        {activeTab.kind === 'agent' && (
+          <div className="hl-chat-composer">
+            <VoiceComposer onOpenOrgModal={() => setOpenModal('org')} />
+          </div>
+        )}
       </main>
 
-      <aside className="hl-inspector" aria-label="Activity and telemetry">
-        <div className="hl-inspector-head">
-          <h2 className="hl-inspector-title">
-            Activity
-            <span className="hl-sim-note" title="Local PingOne Gate simulation; no live CIBA backend connected">
-              Local sim
-            </span>
-          </h2>
-          <div className="hl-tabs" role="group" aria-label="Filter activity panels">
-            {INSPECTOR_FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                className={`hl-tab${filter === f.id ? ' active' : ''}`}
-                aria-pressed={filter === f.id}
-                onClick={() => setFilter(f.id)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+      <div className={`hl-pane-slot right${rightOpen ? '' : ' is-collapsed'}`}>
+        <div
+          className={`hl-splitter right${draggingSide === 'right' ? ' is-active' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize activity panel"
+          onPointerDown={startResize('right')}
+          onDoubleClick={() => setRightOpen((o) => !o)}
+        >
+          <button
+            type="button"
+            className={`hl-edge-toggle${rightOpen ? '' : ' is-closed'}`}
+            aria-label={rightOpen ? 'Close activity panel' : 'Open activity panel'}
+            title={rightOpen ? 'Close activity panel' : 'Open activity panel'}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setRightOpen((o) => !o)}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {rightOpen ? <polyline points="9 18 15 12 9 6" /> : <polyline points="15 18 9 12 15 6" />}
+            </svg>
+          </button>
         </div>
-        {filter !== 'context' && <CallsProgressRail />}
-        {filter !== 'calls' && <UsageContextChart />}
-        {filter !== 'calls' && <EffortSlider />}
-      </aside>
 
+        {rightOpen && (
+          <aside className="hl-inspector" aria-label="Activity">
+            <div className="hl-inspector-head">
+              <h2 className="hl-inspector-title">Activity</h2>
+              <Liquid
+                ref={filterWrapRef}
+                className="hl-goo-tabs"
+                blur={6}
+                contrast={18}
+                fill="#ffffff"
+                shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+                role="group"
+                aria-label="Filter activity panels"
+              >
+                {filterPill.width > 0 && (
+                  <Liquid.Item
+                    effect="move"
+                    move={{ springiness: 0.58, wobble: 0.45, stretch: 0.35, trail: 0.55 }}
+                  >
+                    <span
+                      className="hl-goo-pill"
+                      style={{
+                        transform: `translateX(${filterPill.left}px)`,
+                        width: filterPill.width,
+                      }}
+                      aria-hidden="true"
+                    />
+                  </Liquid.Item>
+                )}
+                {INSPECTOR_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-filter={f.id}
+                    className={`hl-goo-tab${filter === f.id ? ' active' : ''}`}
+                    aria-pressed={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </Liquid>
+            </div>
+            {filter !== 'context' && <CallsProgressRail />}
+            {filter !== 'calls' && <UsageContextChart />}
+            {filter !== 'calls' && <EffortSlider />}
+          </aside>
+        )}
+      </div>
+
+      {cmdTOpen && <CommandTPicker onPick={openOrFocusTab} onClose={() => setCmdTOpen(false)} />}
       {openModal === 'org' && <OrgSetupModal onClose={() => setOpenModal(null)} />}
       {openModal === 'slack' && <SlackAgentsModal onClose={() => setOpenModal(null)} />}
       {openModal === 'new-agent' && <NewAgentModal onClose={() => setOpenModal(null)} />}

@@ -41,6 +41,14 @@ export function TrailView() {
             className="inline-chip"
             type="button"
             disabled={busy}
+            onClick={() => run(() => controller.triggerHijackDemo())}
+          >
+            Hijack
+          </button>
+          <button
+            className="inline-chip"
+            type="button"
+            disabled={busy}
             onClick={() => run(() => controller.toggleTrailTamperDemo())}
           >
             {vm.telemetry.trailTampered ? 'Restore' : 'Simulate Tamper'}
