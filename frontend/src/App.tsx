@@ -114,15 +114,20 @@ function CockpitShell() {
   const [filterPill, setFilterPill] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
 
   useEffect(() => {
+    const wrap = filterWrapRef.current;
     const measure = () => {
-      const wrap = filterWrapRef.current;
       const btn = wrap?.querySelector<HTMLButtonElement>(`[data-filter="${filter}"]`);
       if (!wrap || !btn) return;
       setFilterPill({ left: btn.offsetLeft, width: btn.offsetWidth });
     };
     measure();
+    const ro = wrap ? new ResizeObserver(measure) : null;
+    if (wrap) ro?.observe(wrap);
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, [filter, rightWidth, rightOpen]);
 
   const openOrFocusTab = useCallback((kind: WorkspaceTabKind) => {
@@ -353,8 +358,8 @@ function CockpitShell() {
               <Liquid
                 ref={filterWrapRef}
                 className="hl-goo-tabs"
-                blur={6}
-                contrast={18}
+                blur={4}
+                contrast={20}
                 fill="#ffffff"
                 shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
                 role="group"

@@ -21,8 +21,9 @@ void main() {
 }
 `;
 
-// Real-time 8x8 Bayer ordered-dither shader sampling the active landmark texture with organic
-// breathing phase shimmer, pointer-reactive ripple, and smooth crossfade between scenes.
+// Native Retina-resolution living halftone shader: preserves 100% of the crisp original landmark
+// halftone artwork without mosaic downsampling, adding a subtle breathing Bayer shimmer,
+// pointer-reactive light ripple, and smooth crossfade between scenes.
 const FRAG_SRC = `#version 300 es
 precision highp float;
 
@@ -52,7 +53,7 @@ vec2 coverUv(vec2 uv, vec2 imgSize, vec2 viewSize) {
   return vec2(centered.x, 1.0 - centered.y);
 }
 
-// Procedural 8x8 Bayer matrix via bit-interleaved recursive ordered dither.
+// Native-resolution 8x8 Bayer ordered-dither threshold for subtle living halftone micro-shimmer.
 float bayer2(vec2 a) {
   a = floor(a);
   return fract(dot(a, vec2(0.5, a.y * 0.75)));
@@ -61,40 +62,31 @@ float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
 float bayer8(vec2 a) { return bayer4(0.5 * a) * 0.25 + bayer2(a); }
 
 void main() {
-  float cell = max(2.0, floor(2.5 * uDpr));
-  vec2 cellCoord = floor(gl_FragCoord.xy / cell);
-  vec2 snappedUv = (cellCoord * cell + 0.5 * cell) / uRes;
-
-  // Subtle living drift across the dither field
+  // Subtle organic breathing parallax (sub-pixel smooth, zero mosaic blockiness)
   vec2 drift = vec2(
-    sin(uTime * 0.32 + snappedUv.y * 2.8) * 0.0022,
-    cos(uTime * 0.26 + snappedUv.x * 2.4) * 0.0018
+    sin(uTime * 0.28 + vUv.y * 2.2) * 0.0012,
+    cos(uTime * 0.22 + vUv.x * 1.9) * 0.0009
   );
 
-  vec2 uvCurr = clamp(coverUv(snappedUv + drift, uCurrSize, uRes), 0.002, 0.998);
-  vec2 uvPrev = clamp(coverUv(snappedUv + drift, uPrevSize, uRes), 0.002, 0.998);
+  vec2 uvCurr = clamp(coverUv(vUv + drift, uCurrSize, uRes), 0.001, 0.999);
+  vec2 uvPrev = clamp(coverUv(vUv + drift, uPrevSize, uRes), 0.001, 0.999);
 
   vec3 cCurr = texture(uCurr, uvCurr).rgb;
   vec3 cPrev = texture(uPrev, uvPrev).rgb;
   vec3 col = mix(cPrev, cCurr, smoothstep(0.0, 1.0, uMix));
 
-  // Ordered 8x8 Bayer threshold with breathing luminance wave + pointer ripple
-  float threshold = bayer8(cellCoord) - 0.5;
-  float wave = sin(uTime * 0.75 + snappedUv.x * 5.6 - snappedUv.y * 3.4) * 0.045
-             + cos(uTime * 0.45 + snappedUv.y * 7.2) * 0.025;
+  // Fine native-density Bayer dither pulse + pointer-reactive light ripple
+  float ditherStep = max(1.0, uDpr);
+  float bayer = bayer8(floor(gl_FragCoord.xy / ditherStep)) - 0.5;
+  float wave = sin(uTime * 0.7 + vUv.x * 5.0 - vUv.y * 3.2) * 0.024
+             + cos(uTime * 0.42 + vUv.y * 6.4) * 0.014;
 
-  vec2 pDelta = (snappedUv - uPointer) * vec2(uRes.x / max(1.0, uRes.y), 1.0);
+  vec2 pDelta = (vUv - uPointer) * vec2(uRes.x / max(1.0, uRes.y), 1.0);
   float pDist = length(pDelta);
-  float ripple = exp(-pDist * pDist * 9.0) * sin(pDist * 26.0 - uTime * 2.6) * 0.065;
+  float ripple = exp(-pDist * pDist * 10.0) * sin(pDist * 24.0 - uTime * 2.4) * 0.04;
 
-  // Multi-level color dither preserving each landmark's palette while making every pixel tactile
-  float levels = 7.0;
-  vec3 dithered = floor((col + (threshold + wave + ripple) / levels) * levels + 0.5) / levels;
-
-  // Crisp micro-dot modulation so the ordered Bayer grid reads cleanly even in smooth sky bands
-  float luma = dot(dithered, vec3(0.299, 0.587, 0.114));
-  float dotMask = mix(0.93, 1.04, step(threshold + wave * 0.6, (luma - 0.42) * 0.9));
-  vec3 finalCol = clamp(dithered * dotMask, 0.0, 1.0);
+  float shimmer = (bayer * 0.032) + wave + ripple;
+  vec3 finalCol = clamp(col + vec3(shimmer * 0.75), 0.0, 1.0);
 
   fragColor = vec4(finalCol, 1.0);
 }
@@ -125,42 +117,25 @@ function makeTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
   return tex;
 }
 
-const BAYER4 = [
-  0 / 16, 8 / 16, 2 / 16, 10 / 16,
-  12 / 16, 4 / 16, 14 / 16, 6 / 16,
-  3 / 16, 11 / 16, 1 / 16, 9 / 16,
-  15 / 16, 7 / 16, 13 / 16, 5 / 16,
-];
-
 function drawFallbackDither(canvas: HTMLCanvasElement, img: HTMLImageElement, phase: number) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const w = Math.max(1, Math.floor(window.innerWidth / 3));
-  const h = Math.max(1, Math.floor(window.innerHeight / 3));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(window.innerWidth * dpr));
+  const h = Math.max(1, Math.round(window.innerHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
   const dw = img.naturalWidth * scale;
   const dh = img.naturalHeight * scale;
   ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-  const frame = ctx.getImageData(0, 0, w, h);
-  const data = frame.data;
-  const levels = 6;
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const idx = (y * w + x) * 4;
-      const b = BAYER4[((y & 3) << 2) | (x & 3)]! - 0.5;
-      const wave = Math.sin(phase + x * 0.03 - y * 0.02) * 0.06;
-      const shift = ((b + wave) / levels) * 255;
-      for (let c = 0; c < 3; c += 1) {
-        const v = Math.max(0, Math.min(255, data[idx + c]! + shift));
-        data[idx + c] = Math.round((v / 255) * levels) * (255 / levels);
-      }
-    }
-  }
-  ctx.putImageData(frame, 0, 0);
+  const shimmer = 0.02 + Math.sin(phase) * 0.015;
+  ctx.fillStyle = `rgba(255, 255, 255, ${Math.max(0, shimmer).toFixed(3)})`;
+  ctx.fillRect(0, 0, w, h);
 }
 
 const prefersReducedMotion = () =>

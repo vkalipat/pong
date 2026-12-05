@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { sessionDisplayTitle } from '../../lib/agentAvatars';
 import type { StepUpCard } from '../../types/cockpit';
@@ -101,34 +100,27 @@ export function CommandTPicker({ onPick, onClose }: CommandTPickerProps) {
           <span className="cmdt-title">New tab</span>
           <span className="cmdt-hint">⌘T</span>
         </div>
-        <Liquid
-          className="cmdt-grid"
-          blur={8}
-          contrast={20}
-          fill="#ffffff"
-          shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
-        >
+        <div className="cmdt-grid">
           {PICKER_ITEMS.map((item, idx) => (
-            <Liquid.Item key={item.kind} morph={{ shape: true }} transition="snappy">
-              <button
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
-                type="button"
-                className={idx === selectedIdx ? 'cmdt-item active' : 'cmdt-item'}
-                onFocus={() => setSelectedIdx(idx)}
-                onMouseEnter={() => setSelectedIdx(idx)}
-                onClick={() => onPick(item.kind)}
-              >
-                <span className="cmdt-item-icon" aria-hidden="true">
-                  <TabKindIcon kind={item.kind} />
-                </span>
-                <span className="cmdt-item-label">{item.label}</span>
-                <span className="cmdt-item-key">{item.keyHint}</span>
-              </button>
-            </Liquid.Item>
+            <button
+              key={item.kind}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
+              type="button"
+              className={idx === selectedIdx ? 'cmdt-item active' : 'cmdt-item'}
+              onFocus={() => setSelectedIdx(idx)}
+              onMouseEnter={() => setSelectedIdx(idx)}
+              onClick={() => onPick(item.kind)}
+            >
+              <span className="cmdt-item-icon" aria-hidden="true">
+                <TabKindIcon kind={item.kind} />
+              </span>
+              <span className="cmdt-item-label">{item.label}</span>
+              <span className="cmdt-item-key">{item.keyHint}</span>
+            </button>
           ))}
-        </Liquid>
+        </div>
       </div>
     </div>
   );

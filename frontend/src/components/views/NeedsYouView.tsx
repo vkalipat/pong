@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Liquid } from 'liquid-gooey';
+import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
+import { orbStateForSession } from '../../lib/agentAvatars';
 import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
 import '../../styles/extensions.css';
 
@@ -83,10 +84,34 @@ export function NeedsYouView() {
 
   const bypass = vm.telemetry.bypassResults;
   const recentMessages = session ? session.messages.slice(-6) : [];
+  const voiceStatus = vm.state.composer.voiceStatus;
+  const showOrb =
+    voiceStatus === 'listening' ||
+    voiceStatus === 'transcribing' ||
+    session?.status === 'running' ||
+    session?.status === 'waiting-human' ||
+    session?.status === 'waiting-step-up';
+  const orbLabel =
+    voiceStatus === 'listening'
+      ? 'Listening'
+      : voiceStatus === 'transcribing'
+        ? 'Transcribing'
+        : session?.status === 'waiting-step-up'
+          ? 'Waiting on Gate approval'
+          : session?.status === 'waiting-human'
+            ? 'Waiting for input'
+            : 'Thinking';
 
   return (
     <div className="conversation">
       <h2 className="sr-only">Needs you</h2>
+      {session && showOrb && (
+        <div className="chat-thinking-row" aria-live="polite">
+          <ThinkingOrb state={orbStateForSession(session.status, voiceStatus)} size={20} theme="dark" />
+          <span className="chat-thinking-label">{orbLabel}</span>
+        </div>
+      )}
+
       {vm.telemetry.lastNotice && (
         <div className="tool-row" role="status">
           <div className="tool-row-left">
@@ -184,7 +209,6 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
       <div className="card-header">
         <div className="card-header-left">
           <h3 className="card-title">PingOne Step-Up Approval</h3>
-          <span className="card-meta">{card.crewName} · <span className="mono">{card.environment}</span></span>
         </div>
         {!pending || expired ? (
           <span className="card-chip">{expired ? 'Expired' : card.status}</span>
@@ -282,7 +306,6 @@ function AskCardView({ card, busy, onAnswer }: AskCardViewProps) {
       <div className="card-header">
         <div className="card-header-left">
           <h3 className="card-title">{card.title}</h3>
-          <span className="card-meta">{card.crewName}</span>
         </div>
         {card.status !== 'pending' && <span className="card-chip">Answered</span>}
       </div>
@@ -290,26 +313,25 @@ function AskCardView({ card, busy, onAnswer }: AskCardViewProps) {
       <div className="card-body">
         <div className="decision-question">{card.prompt}</div>
         {card.status === 'pending' ? (
-          <Liquid className="decision-options" blur={6} contrast={18} fill="#ffffff">
+          <div className="decision-options">
             {card.options.map((opt, i) => {
               const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
               return (
-                <Liquid.Item key={opt.id} morph={{ shape: true }}>
-                  <button
-                    className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
-                    type="button"
-                    disabled={busy}
-                    title={opt.description}
-                    onClick={() => onAnswer(opt.id)}
-                  >
-                    <span className="status-dot" style={{ background: dotColor }} />
-                    <span>{opt.label}</span>
-                    {opt.description ? <span className="option-desc">{opt.description}</span> : null}
-                  </button>
-                </Liquid.Item>
+                <button
+                  key={opt.id}
+                  className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
+                  type="button"
+                  disabled={busy}
+                  title={opt.description}
+                  onClick={() => onAnswer(opt.id)}
+                >
+                  <span className="status-dot" style={{ background: dotColor }} />
+                  <span>{opt.label}</span>
+                  {opt.description ? <span className="option-desc">{opt.description}</span> : null}
+                </button>
               );
             })}
-          </Liquid>
+          </div>
         ) : (
           <div className="resolved-banner approved">
             <CheckIcon color="#4ade80" />

@@ -10,7 +10,6 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { VoiceBeam, useMicrophone, type VoiceBeamMotion } from 'voice-glow';
-import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { PixelGridPopover } from './PixelGridPopover';
 import { useCockpit } from '../../lib/cockpitController';
@@ -653,64 +652,52 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
             </button>
           </div>
 
-          <Liquid
-            className="iv-right-goo"
-            blur={7}
-            contrast={20}
-            fill="#ffffff"
-            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
-          >
+          <div className="iv-right">
             {canSend && (
-              <Liquid.Item morph={{ shape: true }} transition="bouncy">
-                <button className="iv-send" type="button" aria-label="Send prompt" onClick={send}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <line x1="12" y1="19" x2="12" y2="5" />
-                    <polyline points="5 12 12 5 19 12" />
-                  </svg>
-                </button>
-              </Liquid.Item>
-            )}
-            <Liquid.Item morph={{ shape: true }} transition="bouncy">
-              <button
-                ref={micBtnRef}
-                className="iv-round iv-goo-btn"
-                type="button"
-                id="micToggle"
-                aria-label={listening ? 'Stop listening' : transcribing ? 'Transcribing' : 'Start voice input'}
-                aria-pressed={listening}
-                disabled={transcribing}
-                onClick={toggleMic}
-              >
-                {busy ? (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
-                    <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
-                    <line x1="12" y1="18.5" x2="12" y2="21.5" />
-                  </svg>
-                ) : (
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                    <line x1="6" y1="10" x2="6" y2="14" />
-                    <line x1="10" y1="6.5" x2="10" y2="17.5" />
-                    <line x1="14" y1="8.5" x2="14" y2="15.5" />
-                    <line x1="18" y1="10.5" x2="18" y2="13.5" />
-                  </svg>
-                )}
+              <button className="iv-send" type="button" aria-label="Send prompt" onClick={send}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
               </button>
-            </Liquid.Item>
-            {busy && (
-              <Liquid.Item morph={{ shape: true }} transition="bouncy">
-                <button
-                  className="iv-round iv-goo-btn"
-                  type="button"
-                  id="cancelVoice"
-                  aria-label="Cancel voice input"
-                  onClick={cancel}
-                >
-                  <CloseIcon size={14} />
-                </button>
-              </Liquid.Item>
             )}
-          </Liquid>
+            <button
+              ref={micBtnRef}
+              className={`iv-round iv-voice-btn${listening ? ' is-live' : ''}`}
+              type="button"
+              id="micToggle"
+              aria-label={listening ? 'Stop listening' : transcribing ? 'Transcribing' : 'Start voice input'}
+              aria-pressed={listening}
+              disabled={transcribing}
+              onClick={toggleMic}
+            >
+              {busy ? (
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
+                  <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
+                  <line x1="12" y1="18.5" x2="12" y2="21.5" />
+                </svg>
+              ) : (
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="6" y1="10" x2="6" y2="14" />
+                  <line x1="10" y1="6.5" x2="10" y2="17.5" />
+                  <line x1="14" y1="8.5" x2="14" y2="15.5" />
+                  <line x1="18" y1="10.5" x2="18" y2="13.5" />
+                </svg>
+              )}
+            </button>
+            {busy && (
+              <button
+                className="iv-round iv-voice-btn"
+                type="button"
+                id="cancelVoice"
+                aria-label="Cancel voice input"
+                onClick={cancel}
+              >
+                <CloseIcon size={15} />
+              </button>
+            )}
+          </div>
         </div>
 
         <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />

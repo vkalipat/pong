@@ -44,8 +44,8 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
   }
 
   useEffect(() => {
+    const container = listRef.current;
     const measure = () => {
-      const container = listRef.current;
       const row = container?.querySelector<HTMLElement>(`[data-session-id="${activeSessionId}"]`);
       if (!container || !row) {
         setSelRect(null);
@@ -54,8 +54,13 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
       setSelRect({ top: row.offsetTop, height: row.offsetHeight });
     };
     measure();
+    const ro = container ? new ResizeObserver(measure) : null;
+    if (container) ro?.observe(container);
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, [activeSessionId, visible.length, query, editingId]);
 
   const beginRename = (id: string, current: string) => {
@@ -126,7 +131,7 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
         <Liquid
           ref={listRef}
           className="hl-agent-liquid"
-          blur={10}
+          blur={6}
           contrast={22}
           fill="#ffffff"
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
@@ -245,23 +250,19 @@ export function SessionSidebar({ onOpenNewAgent, onOpenOrgModal, onOpenSlackModa
 
       <div className="hl-user-row">
         <span className="hl-user-name">{orgConfig.userDisplayName || 'Demo Owner'}</span>
-        <Liquid className="hl-foot-group" blur={5} contrast={18} fill="#ffffff">
-          <Liquid.Item morph={{ shape: true }}>
-            <button
-              className="hl-foot-btn"
-              type="button"
-              onClick={onOpenOrgModal}
-              title="Organization setup"
-            >
-              Org
-            </button>
-          </Liquid.Item>
-          <Liquid.Item morph={{ shape: true }}>
-            <button className="hl-foot-btn" type="button" onClick={onOpenSlackModal} title="Slack agents" aria-label="Slack agents">
-              <SlackIcon size={12} />
-            </button>
-          </Liquid.Item>
-        </Liquid>
+        <div className="hl-foot-group">
+          <button
+            className="hl-foot-btn"
+            type="button"
+            onClick={onOpenOrgModal}
+            title="Organization setup"
+          >
+            Org
+          </button>
+          <button className="hl-foot-btn" type="button" onClick={onOpenSlackModal} title="Slack agents" aria-label="Slack agents">
+            <SlackIcon size={12} />
+          </button>
+        </div>
       </div>
     </aside>
   );

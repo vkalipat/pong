@@ -55,7 +55,6 @@ export function CrewsView() {
                       />
                       <div>
                         <h3 className="card-title">{title}</h3>
-                        <div className="card-meta mono">{s.environment}</div>
                       </div>
                     </div>
                   </div>
@@ -87,7 +86,6 @@ export function CrewsView() {
             <article key={t.id} className="template-tile">
               <div>
                 <h3 className="card-title">{t.name}</h3>
-                <div className="card-meta">{t.team}</div>
               </div>
               <div className="template-foot">
                 <span className="tool-pill">{labelOf(CLAUDE_MODELS, t.defaultModel)}</span>

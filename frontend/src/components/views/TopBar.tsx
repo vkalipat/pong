@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
-import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
-import { avatarStateForSession, avatarTypeForSession, orbStateForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
+import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import type { AnthropicRouteKind, CockpitView } from '../../types/cockpit';
 import { HalftoneSceneChip } from './HalftoneBackdrop';
 import { TabKindIcon, type WorkspaceTab } from './WorkspacePanes';
@@ -44,20 +43,13 @@ export interface TopBarProps {
   readonly onOpenCommandT: () => void;
 }
 
-/** Minimal frosted workspace header with BotAvatar, ThinkingOrb, gooey tabs, and Command-T trigger. */
+/** Minimal frosted workspace header with BotAvatar, moving-pill tabs, and Command-T trigger. */
 export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenCommandT }: TopBarProps) {
   const { controller, vm } = useCockpit();
   const session = vm.activeSession;
   const activeView = vm.state.activeView;
-  const voiceStatus = vm.state.composer.voiceStatus;
   const bg = vm.activeBackground;
   const title = session ? sessionDisplayTitle(session, bg) : 'Pong';
-  const showOrb =
-    voiceStatus === 'listening' ||
-    voiceStatus === 'transcribing' ||
-    session?.status === 'running' ||
-    session?.status === 'waiting-human' ||
-    session?.status === 'waiting-step-up';
 
   const navWrapRef = useRef<HTMLDivElement>(null);
   const [pill, setPill] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
@@ -65,8 +57,8 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
   const activeNavKey = isAgentTab ? `view-${activeView}` : activeTabId;
 
   useEffect(() => {
+    const wrap = navWrapRef.current;
     const measure = () => {
-      const wrap = navWrapRef.current;
       const el = wrap?.querySelector<HTMLElement>(`[data-nav="${activeNavKey}"]`);
       if (!wrap || !el) {
         setPill({ left: 0, width: 0 });
@@ -75,8 +67,13 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
       setPill({ left: el.offsetLeft, width: el.offsetWidth });
     };
     measure();
+    const ro = wrap ? new ResizeObserver(measure) : null;
+    if (wrap) ro?.observe(wrap);
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, [activeNavKey, tabs.length, vm.pendingCount]);
 
   return (
@@ -96,15 +93,6 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
             </span>
           )}
           <h1 className="hl-head-name">{title}</h1>
-          {session && showOrb && (
-            <span className="hl-head-orb" title="Thinking">
-              <ThinkingOrb
-                state={orbStateForSession(session.status, voiceStatus)}
-                size={20}
-                theme="dark"
-              />
-            </span>
-          )}
         </div>
         <HalftoneSceneChip />
       </div>
@@ -113,8 +101,8 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
         <Liquid
           ref={navWrapRef}
           className="hl-goo-tabs"
-          blur={6}
-          contrast={18}
+          blur={4}
+          contrast={20}
           fill="#ffffff"
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
           role="tablist"

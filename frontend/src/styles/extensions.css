@@ -431,17 +431,20 @@ button.inline-chip:hover:not(:disabled) {
   height: 46px;
   padding: 0 14px;
   border-radius: var(--r-sm);
+  background: var(--glass-control);
+  border: 1px solid var(--line-1);
   display: flex;
   align-items: center;
   gap: 10px;
   color: var(--ink-2);
-  transition: color 140ms ease, background-color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 
 .cmdt-item.active,
 .cmdt-item:hover {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--line-2);
 }
 
 .cmdt-item-icon {
@@ -464,10 +467,12 @@ button.inline-chip:hover:not(:disabled) {
 /* ---------- Workspace panes (Terminal, Diff, Browser) ---------- */
 
 .pane-surface {
+  width: 100%;
   max-width: 780px;
+  margin: 0 auto;
   background: var(--glass-panel);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
   border: 1px solid var(--line-1);
   border-radius: var(--r-md);
   overflow: hidden;
@@ -679,9 +684,30 @@ button.inline-chip:hover:not(:disabled) {
 .conversation {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  max-width: 620px;
+  gap: 24px;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
   color: var(--ink-1);
+}
+
+.chat-thinking-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(8, 12, 16, 0.36);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  border: 1px solid var(--line-1);
+  font-size: var(--text-meta);
+  color: var(--ink-2);
+}
+
+.chat-thinking-label {
+  letter-spacing: var(--track-meta);
 }
 
 .needs-card,
@@ -692,8 +718,8 @@ button.inline-chip:hover:not(:disabled) {
 .tool-row,
 .trail-verify {
   background: var(--glass-panel);
-  backdrop-filter: blur(16px) saturate(135%);
-  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
   border: 1px solid var(--line-1);
   border-radius: var(--r-md);
 }
@@ -915,15 +941,16 @@ button.inline-chip:hover:not(:disabled) {
   min-height: 34px;
   padding: 5px 14px;
   border-radius: var(--r-sm);
+  background: var(--glass-control);
   font-size: var(--text-body);
   font-weight: 400;
   color: var(--ink-1);
   border: 1px solid var(--line-1);
-  transition: border-color 140ms ease, color 140ms ease, transform 100ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
 }
-.option-btn:hover:not(:disabled) { border-color: var(--line-2); }
+.option-btn:hover:not(:disabled) { background: var(--glass-control-hover); border-color: var(--line-2); }
 .option-btn.is-destructive { border-color: rgba(251, 113, 133, 0.35); }
-.option-btn.is-destructive:hover:not(:disabled) { border-color: rgba(251, 113, 133, 0.65); }
+.option-btn.is-destructive:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); border-color: rgba(251, 113, 133, 0.65); }
 .option-desc { font-size: var(--text-meta); color: var(--ink-3); }
 .option-btn:active:not(:disabled) { transform: translateY(1px); }
 
@@ -1477,5 +1504,60 @@ button.inline-chip:hover:not(:disabled) {
   .cmdt-panel,
   .pane-surface {
     animation: none !important;
+  }
+}
+
+/* Container-responsive chat inner components when left/right splitters resize */
+@container chat (max-width: 560px) {
+  .conversation {
+    gap: 18px;
+  }
+  .needs-card {
+    padding: 16px;
+  }
+  .approval-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .code-group {
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .approval-code {
+    font-size: var(--text-section);
+  }
+  .action-row {
+    width: 100%;
+  }
+  .btn-approve,
+  .btn-deny {
+    flex: 1;
+  }
+  .crew-grid,
+  .template-grid {
+    grid-template-columns: 1fr;
+  }
+  .bypass-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .bypass-row .decision-code {
+    grid-column: 1 / -1;
+  }
+  .trail-verify {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .iv-controls {
+    padding: 6px 12px 12px;
+  }
+  .iv-link-btn {
+    height: 34px;
+    padding: 0 11px;
+  }
+  .iv-round,
+  .iv-send {
+    width: 34px;
+    height: 34px;
   }
 }
