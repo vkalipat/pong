@@ -1,22 +1,37 @@
 // Pong native macOS desktop shell (Electron).
 // Serves frontend/dist over the privileged secure origin pong://app so localStorage,
-// Web Crypto (SHA-256 trail), WebGL2, ONNX WASM workers, and microphone capture all work natively.
+// Web Crypto (SHA-256 trail), WebGL2, ONNX WASM workers, and microphone capture work natively.
 const fs = require('node:fs');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const { app, BrowserWindow, Menu, protocol, session, shell, systemPreferences } = require('electron');
 const {
   APP_ORIGIN,
   APP_SCHEME,
   isAllowedNavigationUrl,
   isAllowedPermission,
-  isLoopbackDevUrl,
   isSafeExternalUrl,
+  parseByteRange,
   resolveAppAssetPath,
+  resolveDevUrl,
 } = require('./protocol.cjs');
 
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
-const DEV_URL = isLoopbackDevUrl(process.env.PONG_DEV_URL) ? process.env.PONG_DEV_URL : null;
+const DEV_URL = resolveDevUrl(process.env.PONG_DEV_URL, app.isPackaged);
 const DEV_ORIGIN = DEV_URL ? new URL(DEV_URL).origin : null;
+
+const DESKTOP_CSP = [
+  "default-src 'self' pong:",
+  "script-src 'self' pong: 'wasm-unsafe-eval' blob:",
+  "worker-src 'self' pong: blob:",
+  "style-src 'self' pong: 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' pong: https://fonts.gstatic.com data:",
+  "img-src 'self' pong: data: blob:",
+  "connect-src 'self' pong: https: http://127.0.0.1:* http://localhost:*",
+  "frame-src https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -92,6 +107,51 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function buildFileResponse(filePath, contentType, size, request) {
+  const isHtml = contentType.startsWith('text/html');
+  const baseHeaders = {
+    'content-type': contentType,
+    'accept-ranges': 'bytes',
+    ...(isHtml ? { 'content-security-policy': DESKTOP_CSP } : {}),
+  };
+
+  if (request.method === 'HEAD') {
+    return new Response(null, {
+      status: 200,
+      headers: { ...baseHeaders, 'content-length': String(size) },
+    });
+  }
+
+  const rangeHeader = request.headers.get('range');
+  if (rangeHeader) {
+    const parsed = parseByteRange(rangeHeader, size);
+    if (parsed?.invalid) {
+      return new Response('Range Not Satisfiable', {
+        status: 416,
+        headers: { 'content-range': `bytes */${size}` },
+      });
+    }
+    if (parsed) {
+      const length = parsed.end - parsed.start + 1;
+      const stream = fs.createReadStream(filePath, { start: parsed.start, end: parsed.end });
+      return new Response(Readable.toWeb(stream), {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          'content-range': `bytes ${parsed.start}-${parsed.end}/${size}`,
+          'content-length': String(length),
+        },
+      });
+    }
+  }
+
+  const stream = fs.createReadStream(filePath);
+  return new Response(Readable.toWeb(stream), {
+    status: 200,
+    headers: { ...baseHeaders, 'content-length': String(size) },
+  });
+}
+
 function registerAppProtocol() {
   protocol.handle(APP_SCHEME, async (request) => {
     const resolved = resolveAppAssetPath(DIST_DIR, request.url);
@@ -101,22 +161,16 @@ function registerAppProtocol() {
     try {
       const stat = await fs.promises.stat(resolved.filePath);
       if (stat.isFile()) {
-        const body = await fs.promises.readFile(resolved.filePath);
-        return new Response(body, {
-          status: 200,
-          headers: { 'content-type': resolved.contentType },
-        });
+        return buildFileResponse(resolved.filePath, resolved.contentType, stat.size, request);
       }
     } catch {
       // Fall through to SPA index only for extensionless client routes
     }
     if (!resolved.hasExtension) {
+      const indexPath = path.join(DIST_DIR, 'index.html');
       try {
-        const html = await fs.promises.readFile(path.join(DIST_DIR, 'index.html'));
-        return new Response(html, {
-          status: 200,
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        });
+        const stat = await fs.promises.stat(indexPath);
+        return buildFileResponse(indexPath, 'text/html; charset=utf-8', stat.size, request);
       } catch {
         return new Response('App bundle missing index.html', { status: 500 });
       }
@@ -127,18 +181,28 @@ function registerAppProtocol() {
 
 function configurePermissions() {
   const ses = session.defaultSession;
-  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-    const origin = requestingOrigin || (webContents ? new URL(webContents.getURL()).origin : '');
-    return isAllowedPermission(permission, origin, DEV_ORIGIN);
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const targetUrl =
+      (details && typeof details.securityOrigin === 'string' && details.securityOrigin !== 'null'
+        ? details.securityOrigin
+        : '') ||
+      (requestingOrigin && requestingOrigin !== 'null' ? requestingOrigin : '') ||
+      (webContents ? webContents.getURL() : '');
+    return isAllowedPermission(permission, targetUrl, DEV_ORIGIN, {
+      isMainFrame: details?.isMainFrame,
+      mediaType: details?.mediaType,
+    });
   });
-  ses.setPermissionRequestHandler(async (webContents, permission, callback) => {
-    let origin = '';
-    try {
-      origin = new URL(webContents.getURL()).origin;
-    } catch {
-      origin = '';
-    }
-    if (!isAllowedPermission(permission, origin, DEV_ORIGIN)) {
+
+  ses.setPermissionRequestHandler(async (webContents, permission, callback, details) => {
+    const targetUrl =
+      (details && typeof details.requestingUrl === 'string' ? details.requestingUrl : '') ||
+      (webContents ? webContents.getURL() : '');
+    const allowed = isAllowedPermission(permission, targetUrl, DEV_ORIGIN, {
+      isMainFrame: details?.isMainFrame,
+      mediaTypes: details?.mediaTypes,
+    });
+    if (!allowed) {
       callback(false);
       return;
     }
@@ -192,6 +256,16 @@ function createMainWindow() {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigationUrl(url, DEV_ORIGIN)) {
+      event.preventDefault();
+      if (isSafeExternalUrl(url)) {
+        void shell.openExternal(url);
+      }
+    }
+  });
+
+  win.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    if (!isMainFrame) return;
     if (!isAllowedNavigationUrl(url, DEV_ORIGIN)) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) {

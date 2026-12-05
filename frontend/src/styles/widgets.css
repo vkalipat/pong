@@ -269,6 +269,7 @@
 .iv-pop {
   position: fixed;
   z-index: 1000;
+  -webkit-app-region: no-drag;
   width: min(230px, calc(100vw - 24px));
   max-height: min(360px, 65vh);
   overflow-y: auto;

@@ -2,8 +2,10 @@
 // Generates frontend/build/icon.png (1024x1024 macOS grid) and frontend/build/icon.icns
 // from the Pong mark using headless Chrome + macOS sips/iconutil.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,7 +14,19 @@ const PNG_PATH = resolve(BUILD_DIR, 'icon.png');
 const ICNS_PATH = resolve(BUILD_DIR, 'icon.icns');
 const ICONSET_DIR = resolve(BUILD_DIR, 'Pong.iconset');
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const CDP_PORT = 9261;
+
+function findFreePort() {
+  return new Promise((res, rej) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on('error', rej);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => res(port));
+    });
+  });
+}
 
 // macOS icon grid: 824x824 squircle centered in 1024x1024 canvas (100px optical margin)
 const ICON_HTML = `<!doctype html>
@@ -122,19 +136,21 @@ function connectCdp(wsUrl) {
 
 async function renderIconPng() {
   mkdirSync(BUILD_DIR, { recursive: true });
+  const cdpPort = await findFreePort();
+  const profileDir = mkdtempSync(join(tmpdir(), 'pong-icon-chrome-'));
   const chrome = spawn(
     CHROME,
     [
       '--headless=new',
-      '--no-sandbox',
-      `--remote-debugging-port=${CDP_PORT}`,
+      `--user-data-dir=${profileDir}`,
+      `--remote-debugging-port=${cdpPort}`,
       '--window-size=1024,1024',
       'about:blank',
     ],
     { stdio: 'ignore' },
   );
   try {
-    const listRes = await waitUrl(`http://127.0.0.1:${CDP_PORT}/json/list`);
+    const listRes = await waitUrl(`http://127.0.0.1:${cdpPort}/json/list`);
     const list = await listRes.json();
     const wsUrl = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)?.webSocketDebuggerUrl;
     if (!wsUrl) throw new Error('No CDP page target found');
@@ -157,6 +173,8 @@ async function renderIconPng() {
     }
   } finally {
     chrome.kill('SIGTERM');
+    await sleep(200);
+    rmSync(profileDir, { recursive: true, force: true });
   }
 }
 

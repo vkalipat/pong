@@ -22,20 +22,16 @@ Or build and install the native macOS desktop app (`.dmg` for Apple Silicon):
 
 ```bash
 cd frontend
+npm ci
+# Optional: download local Moonshine voice weights before bundling the DMG
+npm run install:voice-model
 npm run app:dmg
 open ../release/Pong-0.1.0-arm64.dmg
 ```
 
-To run the macOS desktop shell against the live Vite dev server, start `npm run dev` in one terminal and run `npm run app:dev` in another.
+Local DMG builds use ad-hoc signing (`identity: "-"`). If transferred across Macs, macOS Gatekeeper may quarantine an unsigned download until cleared or opened from Finder via right-click and **Open**. To run the macOS desktop shell against the live Vite dev server, start `npm run dev` in one terminal and run `npm run app:dev` in another.
 
 First launch opens the four-step workspace setup modal (Identity, Model, Connectors, Launch). You can reopen setup from **Settings > Setup**.
-
-Optional local voice transcription downloads Moonshine ONNX weights into `frontend/public/models/` (gitignored):
-
-```bash
-cd frontend
-npm run install:voice-model
-```
 
 ## Architecture
 

@@ -247,6 +247,7 @@ button.inline-chip:hover:not(:disabled) {
 .scene-drawer {
   position: fixed;
   z-index: 1000;
+  -webkit-app-region: no-drag;
   width: min(500px, calc(100vw - 24px));
   max-height: min(62vh, 520px);
   overflow: auto;
@@ -348,6 +349,7 @@ button.inline-chip:hover:not(:disabled) {
   position: fixed;
   inset: 0;
   z-index: 60;
+  -webkit-app-region: no-drag;
   display: grid;
   place-items: start center;
   padding: 16vh 20px 20px;
@@ -1705,6 +1707,7 @@ button.inline-chip:hover:not(:disabled) {
   position: fixed;
   inset: 0;
   z-index: 50;
+  -webkit-app-region: no-drag;
   display: grid;
   place-items: center;
   padding: 24px;

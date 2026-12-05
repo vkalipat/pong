@@ -1,14 +1,14 @@
 // Multi-agent dithered pixel-oscilloscope strip for the Overview command header.
-// Renders every active agent as a live horizontal telemetry lane colored by its own landmark
-// palette, with crimson/amber stems where PingOne Gate holds or human decisions wait.
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+// Renders agents as synchronized horizontal telemetry lanes colored by their landmark palettes,
+// with crimson gate-hold stems where approvals wait, responsive width fitting, and keyboard navigation.
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { AgentSession } from '../../types/cockpit';
 import type { ActiveAgentRun } from '../../lib/runtimeEngine';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { sessionDisplayTitle } from '../../lib/agentAvatars';
 
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const getReducedMotion = () =>
+  typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 function fitCanvas(canvas: HTMLCanvasElement) {
   const rect = canvas.getBoundingClientRect();
@@ -42,24 +42,36 @@ export function FleetPulseCanvas({
 }: FleetPulseCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const lanesRef = useRef<{ sessionId: string; x0: number; x1: number }[]>([]);
+  const [reduced, setReduced] = useState(getReducedMotion);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const hoveredRef = useRef<string | null>(null);
-  hoveredRef.current = hoveredId;
+  const [focusedIdx, setFocusedIdx] = useState<number | null>(null);
+  const redrawRef = useRef<() => void>(() => {});
 
-  const visible = sessions.slice(0, 8);
+  const visible = useMemo(() => sessions.slice(0, 8), [sessions]);
+  const focusId = hoveredId ?? (focusedIdx !== null ? visible[focusedIdx]?.id ?? null : null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const liveRef = useRef({ visible, activeRuns, pendingBySession, focusId, reduced });
+  liveRef.current = { visible, activeRuns, pendingBySession, focusId, reduced };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const reduced = prefersReducedMotion();
     let raf = 0;
 
     const draw = (now: number) => {
       const fitted = fitCanvas(canvas);
       if (!fitted) return false;
       const { ctx, width, height } = fitted;
+      const st = liveRef.current;
 
-      // Subtle micro-dot background matrix
       ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
       for (let x = 6; x < width - 4; x += 6) {
         for (let y = 6; y < height - 4; y += 6) {
@@ -67,30 +79,29 @@ export function FleetPulseCanvas({
         }
       }
 
-      if (visible.length === 0) {
+      if (st.visible.length === 0) {
         lanesRef.current = [];
         return false;
       }
 
-      const gap = 8;
-      const padX = 10;
-      const segW = Math.max(48, (width - padX * 2 - gap * (visible.length - 1)) / visible.length);
-      const t = reduced ? 0 : now * 0.0022;
+      const gap = width < 480 ? 4 : 8;
+      const padX = width < 480 ? 6 : 10;
+      const segW = Math.max(24, (width - padX * 2 - gap * (st.visible.length - 1)) / st.visible.length);
+      const t = st.reduced ? 0 : now * 0.0022;
       const lanes: { sessionId: string; x0: number; x1: number }[] = [];
 
-      visible.forEach((s, idx) => {
+      st.visible.forEach((s, idx) => {
         const bg = getHalftoneByIndex(s.backgroundIndex);
         const x0 = padX + idx * (segW + gap);
         const x1 = x0 + segW;
         lanes.push({ sessionId: s.id, x0, x1 });
 
-        const pending = pendingBySession.get(s.id) ?? 0;
-        const running = Boolean(activeRuns[s.id]) || s.status === 'running';
+        const pending = st.pendingBySession.get(s.id) ?? 0;
+        const running = Boolean(st.activeRuns[s.id]) || s.status === 'running';
         const held = s.status === 'waiting-step-up' || pending > 0;
-        const focus = hoveredRef.current === s.id;
-        const dimmed = hoveredRef.current !== null && !focus;
+        const focus = st.focusId === s.id;
+        const dimmed = st.focusId !== null && !focus;
 
-        // Subtle lane well tint
         ctx.save();
         ctx.globalAlpha = dimmed ? 0.26 : 1;
         ctx.fillStyle = focus ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.025)';
@@ -101,20 +112,21 @@ export function FleetPulseCanvas({
         ctx.fill();
         ctx.stroke();
 
-        // Crisp micro lane label inside top-left of each lane well
-        const laneTitle = sessionDisplayTitle(s, bg);
-        ctx.fillStyle = focus ? '#ffffff' : 'rgba(255, 255, 255, 0.56)';
-        ctx.font = '500 9.5px "Mona Sans", system-ui, sans-serif';
-        ctx.textAlign = 'left';
-        const maxChars = Math.max(6, Math.floor((segW - 26) / 5.8));
-        const clipped = laneTitle.length > maxChars ? `${laneTitle.slice(0, maxChars - 1)}…` : laneTitle;
-        ctx.fillText(clipped, x0 + 8, 16);
+        // Crisp micro lane label when width allows
+        if (segW >= 54) {
+          const laneTitle = sessionDisplayTitle(s, bg);
+          ctx.fillStyle = focus ? '#ffffff' : 'rgba(255, 255, 255, 0.58)';
+          ctx.font = '500 9.5px "Mona Sans", system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          const maxChars = Math.max(4, Math.floor((segW - 24) / 5.8));
+          const clipped = laneTitle.length > maxChars ? `${laneTitle.slice(0, maxChars - 1)}…` : laneTitle;
+          ctx.fillText(clipped, x0 + 8, 16);
+        }
 
-        // Pixel-dot waveform inside each agent lane
-        const innerL = x0 + 8;
-        const innerR = x1 - 8;
+        const innerL = x0 + 6;
+        const innerR = x1 - 6;
         const pitch = 4.5;
-        const cols = Math.max(4, Math.floor((innerR - innerL) / pitch));
+        const cols = Math.max(3, Math.floor((innerR - innerL) / pitch));
         const baseY = height - 9;
         const maxAmp = height - 26;
         const waveColor = held ? '#fbbf24' : running ? '#5eead4' : bg.horizonHex;
@@ -147,9 +159,8 @@ export function FleetPulseCanvas({
           }
         }
 
-        // Gate hold vertical stem marker when pending approvals exist
         if (pending > 0) {
-          const sx = Math.round(x1 - 12) + 0.5;
+          const sx = Math.round(x1 - 10) + 0.5;
           ctx.shadowColor = '#fb7185';
           ctx.shadowBlur = 6;
           ctx.strokeStyle = 'rgba(251, 113, 133, 0.9)';
@@ -166,24 +177,36 @@ export function FleetPulseCanvas({
       });
 
       lanesRef.current = lanes;
-      return !reduced;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      return !hidden && !st.reduced;
     };
 
     const tick = (now: number) => {
       if (draw(now)) raf = requestAnimationFrame(tick);
       else raf = 0;
     };
-    raf = requestAnimationFrame(tick);
+    const ensureLoop = () => {
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    redrawRef.current = ensureLoop;
+    ensureLoop();
 
-    const ro = new ResizeObserver(() => {
-      if (!raf) draw(performance.now());
-    });
+    const ro = new ResizeObserver(ensureLoop);
     ro.observe(canvas);
+    const onVis = () => {
+      if (!document.hidden) ensureLoop();
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
     };
-  }, [visible, activeRuns, pendingBySession]);
+  }, [visible, reduced]);
+
+  useEffect(() => {
+    redrawRef.current();
+  }, [focusId, activeRuns, pendingBySession]);
 
   const hitSession = (e: MouseEvent<HTMLCanvasElement>): string | null => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -192,28 +215,54 @@ export function FleetPulseCanvas({
     return hit?.sessionId ?? null;
   };
 
-  const hoveredSession = hoveredId ? visible.find((s) => s.id === hoveredId) : undefined;
-  const hoveredTitle = hoveredSession
-    ? sessionDisplayTitle(hoveredSession, getHalftoneByIndex(hoveredSession.backgroundIndex))
+  const onCanvasKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    if (visible.length === 0) return;
+    const idx = focusedIdx ?? 0;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setFocusedIdx((idx + 1) % visible.length);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setFocusedIdx((idx - 1 + visible.length) % visible.length);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setFocusedIdx(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setFocusedIdx(visible.length - 1);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const target = visible[idx];
+      if (target) onOpenAgent(target.id);
+    }
+  };
+
+  const focusedSession = focusId ? visible.find((s) => s.id === focusId) : undefined;
+  const focusedTitle = focusedSession
+    ? sessionDisplayTitle(focusedSession, getHalftoneByIndex(focusedSession.backgroundIndex))
     : null;
 
   return (
     <div className="fleet-pulse-well">
       <div className="fleet-pulse-head">
         <span className="fleet-pulse-label mono">
-          {hoveredSession && hoveredTitle
-            ? `${hoveredTitle} · ${hoveredSession.environment} · ${hoveredSession.model.replace('claude-', '')} · ${hoveredSession.thinkingEffort}`
-            : `Live fleet telemetry · ${visible.length} active lanes`}
+          {focusedSession && focusedTitle
+            ? `${focusedTitle} · ${focusedSession.environment} · ${focusedSession.model.replace('claude-', '')} · ${focusedSession.thinkingEffort}`
+            : `Fleet telemetry · ${visible.length} ${visible.length === 1 ? 'lane' : 'lanes'}`}
         </span>
         <span className="fleet-pulse-hint mono">
-          {hoveredSession ? 'Click to open chat' : 'Click any lane to jump'}
+          {focusedSession ? 'Enter or click to open' : 'Click or use arrows'}
         </span>
       </div>
       <canvas
         ref={canvasRef}
         className="fleet-pulse-canvas"
-        role="img"
-        aria-label={`Live multi-agent telemetry strip across ${visible.length} agents`}
+        tabIndex={0}
+        role="group"
+        aria-label={`Multi-agent telemetry across ${visible.length} agents. Use Left and Right arrows to focus a lane and Enter to open chat.`}
+        onFocus={() => setFocusedIdx((prev) => prev ?? 0)}
+        onBlur={() => setFocusedIdx(null)}
+        onKeyDown={onCanvasKeyDown}
         onPointerMove={(e) => setHoveredId(hitSession(e))}
         onPointerLeave={() => setHoveredId(null)}
         onClick={(e) => {

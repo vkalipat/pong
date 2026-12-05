@@ -32,6 +32,31 @@ function mimeForFile(filePath) {
   return MIME_TYPES[ext] ?? 'application/octet-stream';
 }
 
+/**
+ * Normalizes a URL's origin in Node (where custom non-special schemes like `pong://app/`
+ * yield `url.origin === 'null'` under WHATWG URL parsing).
+ * Requires exact `pong://app` with no port or userinfo for the packaged app origin.
+ */
+function originOfUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === `${APP_SCHEME}:`) {
+    if (parsed.hostname.toLowerCase() === APP_HOST && !parsed.port && !parsed.username && !parsed.password) {
+      return APP_ORIGIN;
+    }
+    return null;
+  }
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin && parsed.origin !== 'null') {
+    return parsed.origin;
+  }
+  return null;
+}
+
 function isLoopbackDevUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   try {
@@ -41,6 +66,11 @@ function isLoopbackDevUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+function resolveDevUrl(envUrl, isPackaged) {
+  if (isPackaged) return null;
+  return isLoopbackDevUrl(envUrl) ? envUrl : null;
 }
 
 function isSafeExternalUrl(rawUrl) {
@@ -54,23 +84,40 @@ function isSafeExternalUrl(rawUrl) {
 }
 
 function isAllowedNavigationUrl(rawUrl, devOrigin) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === `${APP_SCHEME}:` && parsed.hostname === APP_HOST) return true;
-    if (devOrigin && parsed.origin === devOrigin) return true;
-    return false;
-  } catch {
-    return false;
-  }
+  const origin = originOfUrl(rawUrl);
+  if (!origin) return false;
+  if (origin === APP_ORIGIN) return true;
+  if (devOrigin && origin === devOrigin) return true;
+  return false;
 }
 
-function isAllowedPermission(permission, requestingOrigin, devOrigin) {
+/**
+ * Evaluates Electron permission checks and requests strictly:
+ * - Only trusted app origin (or loopback dev origin when unpackaged)
+ * - Main frame only
+ * - For `media`, audio-only (microphone); video and mixed audio+video are denied
+ */
+function isAllowedPermission(permission, requestingUrlOrOrigin, devOrigin, details = {}) {
   if (!ALLOWED_PERMISSIONS.has(permission)) return false;
-  if (!requestingOrigin) return false;
-  if (requestingOrigin === APP_ORIGIN) return true;
-  if (devOrigin && requestingOrigin === devOrigin) return true;
-  return false;
+  if (details.isMainFrame === false) return false;
+
+  const origin = originOfUrl(requestingUrlOrOrigin);
+  if (!origin) return false;
+  const trusted = origin === APP_ORIGIN || (Boolean(devOrigin) && origin === devOrigin);
+  if (!trusted) return false;
+
+  if (permission === 'media') {
+    if (Array.isArray(details.mediaTypes)) {
+      if (details.mediaTypes.length === 0) return false;
+      return details.mediaTypes.every((t) => t === 'audio');
+    }
+    if (typeof details.mediaType === 'string') {
+      return details.mediaType === 'audio';
+    }
+    return false;
+  }
+
+  return true;
 }
 
 function resolveAppAssetPath(distDir, requestUrl) {
@@ -87,15 +134,10 @@ function resolveAppAssetPath(distDir, requestUrl) {
     return { ok: false, status: 403 };
   }
 
-  let parsed;
-  try {
-    parsed = new URL(requestUrl);
-  } catch {
-    return { ok: false, status: 400 };
-  }
-  if (parsed.protocol !== `${APP_SCHEME}:` || parsed.hostname !== APP_HOST) {
+  if (originOfUrl(requestUrl) !== APP_ORIGIN) {
     return { ok: false, status: 403 };
   }
+  const parsed = new URL(requestUrl);
   let decoded;
   try {
     decoded = decodeURIComponent(parsed.pathname);
@@ -123,15 +165,44 @@ function resolveAppAssetPath(distDir, requestUrl) {
   };
 }
 
+/** Parses a single HTTP bytes Range header (`bytes=start-end`) against a total size. */
+function parseByteRange(rangeHeader, totalSize) {
+  if (typeof rangeHeader !== 'string' || !rangeHeader.startsWith('bytes=') || totalSize <= 0) return null;
+  const spec = rangeHeader.slice('bytes='.length).split(',')[0]?.trim();
+  if (!spec) return null;
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return null;
+  let start;
+  let end;
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Math.min(totalSize - 1, Number(rawEnd)) : totalSize - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalSize) {
+    return { invalid: true };
+  }
+  return { invalid: false, start, end };
+}
+
 module.exports = {
   APP_SCHEME,
   APP_HOST,
   APP_ORIGIN,
   MIME_TYPES,
   mimeForFile,
+  originOfUrl,
   isLoopbackDevUrl,
+  resolveDevUrl,
   isSafeExternalUrl,
   isAllowedNavigationUrl,
   isAllowedPermission,
   resolveAppAssetPath,
+  parseByteRange,
 };

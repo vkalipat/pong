@@ -88,6 +88,7 @@ export function AuditTrailView({ integrated = false, onHijackCreated }: AuditTra
         <AuditChainCanvas
           trail={trail}
           verification={v}
+          checking={checking}
           selectedSeq={selectedSeq}
           onSelectSeq={selectSeq}
         />

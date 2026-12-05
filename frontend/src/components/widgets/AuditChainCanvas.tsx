@@ -1,15 +1,15 @@
 // Interactive SHA-256 hash-chain pixel topology visualizer for the PingOne Gate Audit Trail.
 // Renders every entry as a deterministic pixel-bit block linked by animated hash bridges;
-// ripples crimson fracture pixels from brokenAtSeq on tamper detection, and sweeps an emerald
-// laser pulse across the chain when integrity is restored.
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+// ripples crimson fracture pixels from the first invalid entry on tamper detection, sweeps an
+// emerald laser pulse on restore, and supports full keyboard navigation.
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { GateDecision, TrailEntry, TrailVerificationResult } from '../../types/cockpit';
 
 const GREEN_DECISIONS: ReadonlySet<GateDecision> = new Set(['allowed-read', 'step-up-approved']);
 const AMBER_DECISIONS: ReadonlySet<GateDecision> = new Set(['ask-card', 'step-up-held']);
 
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const getReducedMotion = () =>
+  typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 function nodeColor(decision: GateDecision, broken: boolean): string {
   if (broken) return '#fb7185';
@@ -38,6 +38,7 @@ function fitCanvas(canvas: HTMLCanvasElement) {
 export interface AuditChainCanvasProps {
   readonly trail: readonly TrailEntry[];
   readonly verification: TrailVerificationResult;
+  readonly checking?: boolean;
   readonly selectedSeq: number | null;
   readonly onSelectSeq: (seq: number) => void;
 }
@@ -45,6 +46,7 @@ export interface AuditChainCanvasProps {
 export function AuditChainCanvas({
   trail,
   verification,
+  checking = false,
   selectedSeq,
   onSelectSeq,
 }: AuditChainCanvasProps) {
@@ -52,37 +54,53 @@ export function AuditChainCanvas({
   const nodesRef = useRef<{ seq: number; x: number; y: number; r: number }[]>([]);
   const sweepRef = useRef<{ start: number; color: string } | null>(null);
   const prevValidRef = useRef<boolean>(verification.valid);
+  const [reduced, setReduced] = useState(getReducedMotion);
   const [hoveredSeq, setHoveredSeq] = useState<number | null>(null);
-  const hoveredRef = useRef<number | null>(null);
-  hoveredRef.current = hoveredSeq;
-  const selectedRef = useRef<number | null>(null);
-  selectedRef.current = selectedSeq;
+  const redrawRef = useRef<() => void>(() => {});
 
-  // Show up to the newest 14 blocks in the optical chain viewport so every block stays crisp
-  const visible = trail.slice(-14);
+  const visible = useMemo(() => trail.slice(-14), [trail]);
+  const sliceOffset = trail.length - visible.length;
 
   useEffect(() => {
-    if (prevValidRef.current !== verification.valid && !prefersReducedMotion()) {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!checking && prevValidRef.current !== verification.valid && !reduced) {
       sweepRef.current = {
         start: performance.now(),
         color: verification.valid ? '#4ade80' : '#fb7185',
       };
     }
-    prevValidRef.current = verification.valid;
-  }, [verification.valid]);
+    if (!checking) prevValidRef.current = verification.valid;
+  }, [verification.valid, checking, reduced]);
+
+  const liveRef = useRef({
+    visible,
+    sliceOffset,
+    verification,
+    checking,
+    hoveredSeq,
+    selectedSeq,
+    reduced,
+  });
+  liveRef.current = { visible, sliceOffset, verification, checking, hoveredSeq, selectedSeq, reduced };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const reduced = prefersReducedMotion();
     let raf = 0;
 
     const draw = (now: number) => {
       const fitted = fitCanvas(canvas);
       if (!fitted) return false;
       const { ctx, width, height } = fitted;
+      const st = liveRef.current;
 
-      // Recessed micro-dot optical grid
       ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
       for (let x = 8; x < width - 6; x += 6) {
         for (let y = 8; y < height - 6; y += 6) {
@@ -90,30 +108,27 @@ export function AuditChainCanvas({
         }
       }
 
-      if (visible.length === 0) {
+      if (st.visible.length === 0) {
         nodesRef.current = [];
         return false;
       }
 
       const padX = 28;
       const cy = Math.round(height * 0.56);
-      const count = visible.length;
+      const count = st.visible.length;
       const stepX = count > 1 ? (width - padX * 2) / (count - 1) : 0;
-      const brokenFrom = !verification.valid && verification.brokenAtSeq !== undefined
-        ? verification.brokenAtSeq
-        : Infinity;
+      const firstBrokenTrailIdx = st.checking || st.verification.valid ? Infinity : st.verification.checkedCount;
 
-      const pts = visible.map((entry, idx) => ({
+      const pts = st.visible.map((entry, idx) => ({
         entry,
         x: count > 1 ? padX + idx * stepX : width / 2,
         y: cy,
-        broken: entry.seq >= brokenFrom,
+        broken: st.sliceOffset + idx >= firstBrokenTrailIdx,
       }));
       nodesRef.current = pts.map((p) => ({ seq: p.entry.seq, x: p.x, y: p.y, r: 16 }));
 
-      const pulseT = reduced ? 0.5 : (now * 0.00055) % 1;
+      const pulseT = st.reduced ? 0.5 : (now * 0.00055) % 1;
 
-      // Draw pixel-dot hash bridges between consecutive blocks
       for (let i = 0; i < pts.length - 1; i += 1) {
         const a = pts[i]!;
         const b = pts[i + 1]!;
@@ -128,18 +143,18 @@ export function AuditChainCanvas({
           const frac = dots > 1 ? d / (dots - 1) : 0.5;
           const dx = startX + frac * span;
           if (bridgeBroken) {
-            const jitter = reduced ? (d % 2 === 0 ? -2 : 2) : Math.sin(now * 0.015 + i * 3 + d) * 3.5;
-            if (d === Math.floor(dots / 2)) continue; // severed gap in middle
+            const jitter = st.reduced ? (d % 2 === 0 ? -2 : 2) : Math.sin(now * 0.015 + i * 3 + d) * 3.5;
+            if (d === Math.floor(dots / 2)) continue;
             ctx.fillStyle = '#fb7185';
             ctx.globalAlpha = 0.72;
             ctx.fillRect(dx - 1, cy + jitter - 1, 2.2, 2.2);
           } else {
             const packetPos = (pulseT * pts.length - i + pts.length) % pts.length;
             const nearPacket = Math.abs(frac - packetPos) < 0.22;
-            ctx.fillStyle = nearPacket ? '#ffffff' : '#2dd4bf';
+            ctx.fillStyle = nearPacket ? '#ffffff' : st.checking ? '#fbbf24' : '#2dd4bf';
             ctx.globalAlpha = nearPacket ? 0.96 : 0.36;
             if (nearPacket) {
-              ctx.shadowColor = '#5eead4';
+              ctx.shadowColor = st.checking ? '#fbbf24' : '#5eead4';
               ctx.shadowBlur = 7;
             } else {
               ctx.shadowBlur = 0;
@@ -151,10 +166,9 @@ export function AuditChainCanvas({
         ctx.shadowBlur = 0;
       }
 
-      // Draw block nodes with internal 3x3 SHA-256 bit glyph
       for (const p of pts) {
         const col = nodeColor(p.entry.decision, p.broken);
-        const isFocus = hoveredRef.current === p.entry.seq || selectedRef.current === p.entry.seq;
+        const isFocus = st.hoveredSeq === p.entry.seq || st.selectedSeq === p.entry.seq;
         const size = isFocus ? 22 : 18;
         const half = size / 2;
 
@@ -170,7 +184,6 @@ export function AuditChainCanvas({
         ctx.stroke();
         ctx.restore();
 
-        // 3x3 deterministic hash bit matrix inside the node
         const cellPitch = isFocus ? 4.4 : 3.6;
         const offset = -cellPitch;
         for (let r = 0; r < 3; r += 1) {
@@ -184,20 +197,20 @@ export function AuditChainCanvas({
         }
         ctx.globalAlpha = 1;
 
-        // Seq number label below node
         ctx.fillStyle = isFocus ? '#ffffff' : p.broken ? '#fda4af' : 'rgba(255, 255, 255, 0.56)';
         ctx.font = '500 10px "Mona Sans", ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.fillText(`#${p.entry.seq}`, p.x, p.y + half + 13);
       }
 
-      // Verification or fracture sweep overlay
       const sweep = sweepRef.current;
-      if (sweep && !reduced) {
+      let sweeping = false;
+      if (sweep && !st.reduced) {
         const t = (now - sweep.start) / 820;
         if (t >= 1) {
           sweepRef.current = null;
         } else {
+          sweeping = true;
           const sx = t * width;
           const grad = ctx.createLinearGradient(sx - 44, 0, sx + 4, 0);
           grad.addColorStop(0, 'rgba(255,255,255,0)');
@@ -214,24 +227,37 @@ export function AuditChainCanvas({
         }
       }
 
-      return !reduced;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      return !hidden && (!st.reduced || sweeping);
     };
 
     const tick = (now: number) => {
       if (draw(now)) raf = requestAnimationFrame(tick);
       else raf = 0;
     };
-    raf = requestAnimationFrame(tick);
+    const ensureLoop = () => {
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    redrawRef.current = ensureLoop;
+    ensureLoop();
 
-    const ro = new ResizeObserver(() => {
-      if (!raf) draw(performance.now());
-    });
+    const ro = new ResizeObserver(ensureLoop);
     ro.observe(canvas);
+    const onVis = () => {
+      if (!document.hidden) ensureLoop();
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
     };
-  }, [visible, verification.valid, verification.brokenAtSeq]);
+  }, [visible, verification.valid, verification.checkedCount, checking, reduced]);
+
+  // Redraw immediately when hover or keyboard selection changes under reduced motion
+  useEffect(() => {
+    redrawRef.current();
+  }, [hoveredSeq, selectedSeq]);
 
   const hitSeq = (e: MouseEvent<HTMLCanvasElement>): number | null => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -243,19 +269,48 @@ export function AuditChainCanvas({
     return null;
   };
 
+  const onCanvasKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    if (visible.length === 0) return;
+    const currentSeq = selectedSeq ?? hoveredSeq ?? visible[visible.length - 1]!.seq;
+    const idx = Math.max(0, visible.findIndex((item) => item.seq === currentSeq));
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onSelectSeq(visible[Math.min(visible.length - 1, idx + 1)]!.seq);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onSelectSeq(visible[Math.max(0, idx - 1)]!.seq);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      onSelectSeq(visible[0]!.seq);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      onSelectSeq(visible[visible.length - 1]!.seq);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelectSeq(visible[idx]!.seq);
+    }
+  };
+
   const inspectEntry = visible.find((e) => e.seq === (hoveredSeq ?? selectedSeq)) ?? visible[visible.length - 1];
+  const ariaStatus = checking
+    ? 'checking chain'
+    : verification.valid
+      ? 'chain intact'
+      : `broken at entry ${verification.brokenAtSeq ?? '?'}`;
 
   return (
-    <div className={`audit-chain-well${verification.valid ? '' : ' is-broken'}`}>
+    <div className={`audit-chain-well${!checking && !verification.valid ? ' is-broken' : ''}`}>
       <span className="hl-reticle tl" aria-hidden="true" />
       <span className="hl-reticle tr" aria-hidden="true" />
       <span className="hl-reticle bl" aria-hidden="true" />
       <span className="hl-reticle br" aria-hidden="true" />
       <div className="audit-chain-top">
         <span className="audit-chain-label mono">
-          {inspectEntry
-            ? `#${inspectEntry.seq} · ${inspectEntry.tool} · ${inspectEntry.entryHash.slice(0, 14)}…`
-            : 'SHA-256 hash chain'}
+          {checking
+            ? 'Verifying SHA-256 hash chain…'
+            : inspectEntry
+              ? `#${inspectEntry.seq} · ${inspectEntry.tool} · ${inspectEntry.entryHash.slice(0, 14)}…`
+              : 'SHA-256 hash chain'}
         </span>
         <span className="audit-chain-hint mono">
           {trail.length > visible.length ? `latest ${visible.length}/${trail.length}` : `${trail.length} linked`}
@@ -264,8 +319,10 @@ export function AuditChainCanvas({
       <canvas
         ref={canvasRef}
         className="audit-chain-canvas"
-        role="img"
-        aria-label={`Interactive SHA-256 audit chain graph showing ${visible.length} linked entries, ${verification.valid ? 'chain intact' : `broken at entry ${verification.brokenAtSeq ?? '?'}`}`}
+        tabIndex={0}
+        role="group"
+        aria-label={`Interactive SHA-256 audit chain showing ${visible.length} linked entries, ${ariaStatus}. Use Left and Right arrows to inspect blocks.`}
+        onKeyDown={onCanvasKeyDown}
         onPointerMove={(e) => setHoveredSeq(hitSeq(e))}
         onPointerLeave={() => setHoveredSeq(null)}
         onClick={(e) => {

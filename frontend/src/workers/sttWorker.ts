@@ -15,6 +15,12 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 env.allowLocalModels = true;
 env.localModelPath = LOCAL_MODELS_BASE_PATH;
 env.useBrowserCache = true;
+if (env.backends.onnx.wasm) {
+  env.backends.onnx.wasm.wasmPaths = {
+    mjs: '/ort/ort-wasm-simd-threaded.asyncify.mjs',
+    wasm: '/ort/ort-wasm-simd-threaded.asyncify.wasm',
+  };
+}
 
 let activeAsr: AutomaticSpeechRecognitionPipeline | null = null;
 let loadSeq = 0;

@@ -1,7 +1,7 @@
 // Central floating frosted-glass Overview command board matching the left and right sidebars:
 // live status pulse header, reticle-accented Liquid tabs, integrated hairline Approvals queue,
 // reticle-framed Agent tiles + Quick Launch strip, and integrated hash-chained Audit Trail.
-import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
@@ -57,15 +57,24 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [directives, setDirectives] = useState<Record<string, string>>({});
 
-  const cards = sortDecisionCards(allCards, vm.state.activeSessionId);
+  const cards = useMemo(() => sortDecisionCards(allCards, vm.state.activeSessionId), [allCards, vm.state.activeSessionId]);
   const now = useLiveClock(maxPendingStepUpExpiry(cards));
-  const livePendingCount = cards.filter((c) => isCardActionablyPending(c, now)).length;
-  const pendingBySession = new Map<string, number>();
-  for (const c of cards) {
-    if (isCardActionablyPending(c, now)) {
-      pendingBySession.set(c.sessionId, (pendingBySession.get(c.sessionId) ?? 0) + 1);
+  const pendingKey = cards
+    .map((c) => `${c.id}:${isCardActionablyPending(c, now) ? '1' : '0'}`)
+    .join(',');
+  const { livePendingCount, pendingBySession } = useMemo(() => {
+    const map = new Map<string, number>();
+    let count = 0;
+    for (const c of cards) {
+      if (isCardActionablyPending(c, now)) {
+        count += 1;
+        map.set(c.sessionId, (map.get(c.sessionId) ?? 0) + 1);
+      }
     }
-  }
+    return { livePendingCount: count, pendingBySession: map };
+    // Recompute map only when actionable pending set actually changes (not every 1s clock tick)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingKey]);
   const chainChecking = vm.telemetry.trailRevision !== vm.telemetry.verifiedTrailRevision;
   const chainValid = vm.telemetry.trailVerification.valid;
   const chainTone = chainChecking ? 'amber' : chainValid ? 'green' : 'rose';

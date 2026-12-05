@@ -1,7 +1,7 @@
 // Cryptographic CIBA Plan-Hash Seal & live pixel-dot TTL optical strip for StepUpApprovalCard.
-// Renders a deterministic 8x8 pixel-dot matrix from the real planSha256 (morphing live when changes
-// are excluded), a smooth pixel-dot expiry bar, a verification laser sweep when danger flags clear,
-// and pixel-ember bursts on approval or denial.
+// Renders a deterministic 8x8 pixel-dot matrix from the real SHA-256 digest (previewing a live
+// recomputed subset digest when changes are excluded), a smooth pixel-dot expiry bar, a verification
+// laser sweep when scope changes, and pixel-ember bursts on approval or denial.
 import { useEffect, useRef, useState } from 'react';
 import { computePlanSha256 } from '../../lib/gateEngine';
 import type { PlannedChange, StepUpCard } from '../../types/cockpit';
@@ -15,8 +15,8 @@ interface Ember {
   color: string;
 }
 
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const getReducedMotion = () =>
+  typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 function fitCanvas(canvas: HTMLCanvasElement) {
   const rect = canvas.getBoundingClientRect();
@@ -35,10 +35,9 @@ function fitCanvas(canvas: HTMLCanvasElement) {
   return { ctx, width: rect.width, height: rect.height };
 }
 
-function hashMatrixBit(hex: string, idx: number, salt: number): number {
+function hashMatrixBit(hex: string, idx: number): number {
   const ch = hex.charCodeAt(idx % Math.max(1, hex.length)) || 48;
-  const mixed = ((ch * 31 + idx * 17 + salt * 53) & 0xff) / 255;
-  return mixed;
+  return ((ch * 31 + idx * 17) & 0xff) / 255;
 }
 
 export interface CibaSealStripProps {
@@ -49,6 +48,12 @@ export interface CibaSealStripProps {
   readonly totalCount: number;
   readonly activeDangerCount: number;
   readonly excludedMask: string;
+}
+
+interface HashState {
+  readonly mask: string;
+  readonly digest: string;
+  readonly state: 'original' | 'hashing' | 'preview' | 'error';
 }
 
 export function CibaSealStrip({
@@ -63,23 +68,40 @@ export function CibaSealStrip({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const embersRef = useRef<Ember[]>([]);
   const sweepStartRef = useRef<number | null>(null);
-  const [liveHash, setLiveHash] = useState(card.planSha256);
-  const prevRef = useRef<{ status: StepUpCard['status']; danger: number; mask: string }>({
+  const [reduced, setReduced] = useState(getReducedMotion);
+  const [hashState, setHashState] = useState<HashState>(() => ({
+    mask: '',
+    digest: card.planSha256,
+    state: 'original',
+  }));
+  const prevRef = useRef<{ status: StepUpCard['status']; mask: string }>({
     status: card.status,
-    danger: activeDangerCount,
     mask: excludedMask,
   });
 
-  // Recompute real SHA-256 digest via Web Crypto whenever the operator scopes the change list
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Recompute real SHA-256 preview ONLY when scope changes (never on 1s clock ticks)
   useEffect(() => {
     if (!excludedMask) {
-      setLiveHash(card.planSha256);
+      setHashState({ mask: '', digest: card.planSha256, state: 'original' });
       return;
     }
     let alive = true;
-    void computePlanSha256(activeChanges, card.environment).then((digest) => {
-      if (alive) setLiveHash(digest);
-    });
+    setHashState({ mask: excludedMask, digest: '', state: 'hashing' });
+    void computePlanSha256(activeChanges, card.environment)
+      .then((digest) => {
+        if (alive) setHashState({ mask: excludedMask, digest, state: 'preview' });
+      })
+      .catch(() => {
+        if (alive) setHashState({ mask: excludedMask, digest: '', state: 'error' });
+      });
     return () => {
       alive = false;
     };
@@ -91,16 +113,30 @@ export function CibaSealStrip({
   const approved = card.status === 'approved' || card.status === 'applied';
   const expired = (card.status === 'pending' && remainingMs <= 0) || card.status === 'expired';
   const denied = card.status === 'denied';
+  const displayHash = hashState.digest || card.planSha256;
+
+  // Store rapidly changing render values in refs so 1s TTL ticks never tear down the rAF loop
+  const liveRef = useRef({
+    displayHash,
+    pending,
+    approved,
+    denied,
+    expired,
+    activeDangerCount,
+    ttlFrac,
+    reduced,
+  });
+  liveRef.current = { displayHash, pending, approved, denied, expired, activeDangerCount, ttlFrac, reduced };
 
   // Trigger laser sweep or ember burst on real state transitions
   useEffect(() => {
     const prev = prevRef.current;
-    prevRef.current = { status: card.status, danger: activeDangerCount, mask: excludedMask };
-    if (prefersReducedMotion()) return;
+    prevRef.current = { status: card.status, mask: excludedMask };
+    if (reduced) return;
 
     const canvas = canvasRef.current;
     const width = canvas?.getBoundingClientRect().width ?? 420;
-    const height = canvas?.getBoundingClientRect().height ?? 56;
+    const height = canvas?.getBoundingClientRect().height ?? 58;
 
     if (prev.mask !== excludedMask) {
       sweepStartRef.current = performance.now();
@@ -122,37 +158,36 @@ export function CibaSealStrip({
       }
       embersRef.current = next;
     }
-  }, [card.status, activeDangerCount, excludedMask]);
+  }, [card.status, excludedMask, reduced]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const reduced = prefersReducedMotion();
     let raf = 0;
-
-    const primaryColor = denied || expired
-      ? '#fb7185'
-      : approved
-        ? '#4ade80'
-        : activeDangerCount > 0
-          ? '#fb7185'
-          : ttlFrac < 0.22
-            ? '#fbbf24'
-            : '#2dd4bf';
-    const secondaryColor = denied || expired
-      ? '#f43f5e'
-      : approved
-        ? '#2dd4bf'
-        : activeDangerCount > 0
-          ? '#fbbf24'
-          : '#5eead4';
 
     const draw = (now: number) => {
       const fitted = fitCanvas(canvas);
       if (!fitted) return false;
       const { ctx, width, height } = fitted;
+      const st = liveRef.current;
 
-      // Subtle micro-dot matrix backdrop
+      const primaryColor = st.denied || st.expired
+        ? '#fb7185'
+        : st.approved
+          ? '#4ade80'
+          : st.activeDangerCount > 0
+            ? '#fb7185'
+            : st.ttlFrac < 0.22
+              ? '#fbbf24'
+              : '#2dd4bf';
+      const secondaryColor = st.denied || st.expired
+        ? '#f43f5e'
+        : st.approved
+          ? '#2dd4bf'
+          : st.activeDangerCount > 0
+            ? '#fbbf24'
+            : '#5eead4';
+
       ctx.fillStyle = 'rgba(255, 255, 255, 0.065)';
       for (let x = 6; x < width - 4; x += 6) {
         for (let y = 6; y < height - 4; y += 6) {
@@ -160,28 +195,27 @@ export function CibaSealStrip({
         }
       }
 
-      // Left 8x8 cryptographic SHA-256 pixel matrix (symmetric identicon derived from live SHA-256)
+      // Left 8x8 cryptographic SHA-256 pixel matrix
       const matX = 12;
       const matY = Math.round((height - 34) / 2);
       const pitch = 4.3;
       const dot = 2.6;
-      const phase = reduced ? 0 : now * 0.0028;
+      const phase = st.reduced ? 0 : now * 0.0028;
 
       ctx.save();
       for (let r = 0; r < 8; r += 1) {
         for (let c = 0; c < 8; c += 1) {
           const mirrorC = c < 4 ? c : 7 - c;
-          const v = hashMatrixBit(liveHash, r * 4 + mirrorC, 0);
-          const on = v > 0.36;
-          if (!on) {
+          const v = hashMatrixBit(st.displayHash, r * 4 + mirrorC);
+          if (v <= 0.36) {
             ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
             ctx.fillRect(matX + c * pitch, matY + r * pitch, 1.8, 1.8);
             continue;
           }
-          const wave = reduced ? 0.85 : 0.62 + 0.38 * Math.sin(phase + r * 0.55 + c * 0.35);
+          const wave = st.reduced ? 0.85 : 0.62 + 0.38 * Math.sin(phase + r * 0.55 + c * 0.35);
           const isHot = v > 0.82;
           ctx.fillStyle = isHot ? '#ffffff' : r % 2 === 0 ? primaryColor : secondaryColor;
-          ctx.globalAlpha = pending ? wave : approved ? 0.92 : 0.48;
+          ctx.globalAlpha = st.pending ? wave : st.approved ? 0.92 : 0.48;
           ctx.shadowColor = primaryColor;
           ctx.shadowBlur = isHot ? 6 : 3;
           ctx.fillRect(matX + c * pitch, matY + r * pitch, dot, dot);
@@ -189,19 +223,19 @@ export function CibaSealStrip({
       }
       ctx.restore();
 
-      // Center pixel-dot TTL decay bar (spans from x=58 to right edge - 14)
+      // Center pixel-dot TTL decay bar
       const barX = 58;
       const barW = Math.max(40, width - barX - 14);
       const barY = height - 18;
       const barPitch = 4.5;
       const cols = Math.floor(barW / barPitch);
-      const fillFrac = approved ? 1 : denied || expired ? 0 : ttlFrac;
+      const fillFrac = st.approved ? 1 : st.denied || st.expired ? 0 : st.ttlFrac;
       const filledCols = Math.round(cols * fillFrac);
 
       for (let i = 0; i < cols; i += 1) {
         const x = barX + i * barPitch;
         const lit = i < filledCols;
-        const isHead = pending && i === Math.max(0, filledCols - 1);
+        const isHead = st.pending && i === Math.max(0, filledCols - 1);
         for (let row = 0; row < 2; row += 1) {
           const y = barY + row * 4.5;
           if (!lit) {
@@ -219,10 +253,10 @@ export function CibaSealStrip({
         }
       }
 
-      // Laser verification sweep on scope change or resolution
+      // Verification laser sweep
       const sweepStart = sweepStartRef.current;
       let sweeping = false;
-      if (sweepStart !== null && !reduced) {
+      if (sweepStart !== null && !st.reduced) {
         const t = (now - sweepStart) / 680;
         if (t >= 1) {
           sweepStartRef.current = null;
@@ -263,25 +297,32 @@ export function CibaSealStrip({
         ctx.restore();
       }
 
-      return (!reduced && pending) || sweeping || embers.length > 0;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      return !hidden && ((!st.reduced && st.pending) || sweeping || embers.length > 0);
     };
 
     const tick = (now: number) => {
       if (draw(now)) raf = requestAnimationFrame(tick);
       else raf = 0;
     };
-    raf = requestAnimationFrame(tick);
+    const ensureLoop = () => {
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    ensureLoop();
 
-    const ro = new ResizeObserver(() => {
-      if (!raf) draw(performance.now());
-    });
+    const ro = new ResizeObserver(ensureLoop);
     ro.observe(canvas);
+    const onVis = () => {
+      if (!document.hidden) ensureLoop();
+    };
+    document.addEventListener('visibilitychange', onVis);
 
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
     };
-  }, [liveHash, pending, approved, denied, expired, activeDangerCount, ttlFrac, excludedMask]);
+  }, [displayHash, pending, approved, denied, expired, activeDangerCount, reduced, excludedMask]);
 
   const badgeTone = denied || expired
     ? 'err'
@@ -302,8 +343,15 @@ export function CibaSealStrip({
             ? 'SCOPED'
             : 'READY';
 
+  const hashLabel =
+    hashState.state === 'hashing'
+      ? 'SHA-256 · computing…'
+      : hashState.state === 'error'
+        ? 'SHA-256 · preview unavailable'
+        : `SHA-256 · ${displayHash.slice(0, 12)}`;
+
   return (
-    <div className="ciba-seal" aria-label={`Cryptographic plan hash ${liveHash.slice(0, 12)}, status ${badgeText}`}>
+    <div className="ciba-seal" aria-label={`Cryptographic plan hash ${displayHash.slice(0, 12)}, status ${badgeText}`}>
       <canvas ref={canvasRef} className="ciba-seal-canvas" aria-hidden="true" />
       <span className="hl-reticle tl" aria-hidden="true" />
       <span className="hl-reticle tr" aria-hidden="true" />
@@ -311,10 +359,10 @@ export function CibaSealStrip({
       <span className="hl-reticle br" aria-hidden="true" />
       <div className="ciba-seal-hud">
         <div className="ciba-seal-meta">
-          <span className="ciba-seal-hash mono">SHA-256 · {liveHash.slice(0, 12)}</span>
+          <span className="ciba-seal-hash mono">{hashLabel}</span>
           <span className="ciba-seal-scope mono">
             {keptCount}/{totalCount} {totalCount === 1 ? 'change' : 'changes'}
-            {excludedMask ? ' · re-hashed' : ''}
+            {hashState.state === 'preview' ? ' · scope preview' : ''}
           </span>
         </div>
         <span className={`ciba-seal-badge mono ${badgeTone}`}>{badgeText}</span>

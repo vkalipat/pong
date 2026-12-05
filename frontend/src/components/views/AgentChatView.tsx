@@ -1,6 +1,6 @@
 // Active agent chat stream: conversation messages, inline PingOne Gate approval cards with
 // interactive scoped controls, and the adaptive bottom ThinkingOrb harness ticker.
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
@@ -305,10 +305,12 @@ export function StepUpApprovalCard({
       : ' is-stepup';
 
   const canSelectChanges = pending && !expired && card.changes.length > 1;
-  const activeChanges = canSelectChanges
-    ? card.changes.filter((c) => !excludedIds.has(c.id))
-    : card.changes;
+  const activeChanges = useMemo(
+    () => (canSelectChanges ? card.changes.filter((c) => !excludedIds.has(c.id)) : card.changes),
+    [canSelectChanges, card.changes, excludedIds],
+  );
   const keptCount = activeChanges.length;
+  const originalTotalCount = card.changes.length + (card.excludedChangeIds?.length ?? 0);
 
   // Derive warnings from ALL currently selected changes (so excluding one of two changes with the
   // same dangerFlag never hides the warning for the remaining selected change).
@@ -368,7 +370,7 @@ export function StepUpApprovalCard({
           activeChanges={activeChanges}
           remainingMs={remaining}
           keptCount={keptCount}
-          totalCount={card.changes.length}
+          totalCount={originalTotalCount}
           activeDangerCount={activeDangerCallouts.length}
           excludedMask={Array.from(excludedIds).sort().join(',')}
         />
