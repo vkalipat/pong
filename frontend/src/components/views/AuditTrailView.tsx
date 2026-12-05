@@ -13,7 +13,11 @@ function decisionTone(d: GateDecision): 'green' | 'amber' | 'red' {
 
 const short = (hash: string | undefined, n = 10) => (hash ? `${hash.slice(0, n)}…` : '—');
 
-export function AuditTrailView() {
+export interface AuditTrailViewProps {
+  readonly onHijackCreated?: () => void;
+}
+
+export function AuditTrailView({ onHijackCreated }: AuditTrailViewProps = {}) {
   const { controller, vm } = useCockpit();
   const { trail } = vm.state;
   const v = vm.telemetry.trailVerification;
@@ -42,7 +46,12 @@ export function AuditTrailView() {
             className="inline-chip"
             type="button"
             disabled={busy}
-            onClick={() => run(() => controller.triggerHijackDemo())}
+            onClick={() =>
+              run(async () => {
+                const res = await controller.triggerHijackDemo();
+                if (res.stepUpCard) onHijackCreated?.();
+              })
+            }
           >
             Hijack
           </button>

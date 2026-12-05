@@ -66,23 +66,12 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function PongCockpitShell() {
-  const { controller, vm } = useCockpit();
+  const { controller } = useCockpit();
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>('agent');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [cmdTOpen, setCmdTOpen] = useState(false);
   const [filter, setFilter] = useState<TelemetryFilter>('all');
-  const chatScrollRef = useRef<HTMLDivElement>(null);
-  const prevMsgCountRef = useRef<number>(vm.activeSession?.messages.length ?? 0);
-
-  // Scroll the chat stream to the latest query whenever a new message arrives.
-  const activeMsgCount = vm.activeSession?.messages.length ?? 0;
-  useEffect(() => {
-    if (activeMsgCount > prevMsgCountRef.current && surfaceMode === 'agent' && chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-    prevMsgCountRef.current = activeMsgCount;
-  }, [activeMsgCount, surfaceMode]);
 
   // Workspace panes (Command-T opens Terminal, Policy Diff, Sign-On Preview)
   const [tabs, setTabs] = useState<readonly WorkspaceTab[]>(INITIAL_TABS);
@@ -333,37 +322,34 @@ function PongCockpitShell() {
       </div>
 
       <main className="hl-chat" aria-label={surfaceMode === 'overview' ? 'Pong Overview' : 'Active agent workspace'}>
-        {surfaceMode === 'overview' ? (
-          <OverviewBoard onOpenAgentChat={openAgentChat} />
-        ) : (
-          <>
-            <WorkspaceHeader
-              tabs={tabs}
-              activeTabId={activeTab.id}
-              onSelectTab={setActiveTabId}
-              onCloseTab={closeTab}
-              onOpenCommandT={() => setCmdTOpen(true)}
-            />
-            <div ref={chatScrollRef} className="hl-chat-scroll">
-              <div className="hl-pane-wrap" hidden={activeTab.kind !== 'agent'}>
-                <AgentChatView />
-              </div>
-              {tabs
-                .filter((t) => t.kind !== 'agent')
-                .map((t) => (
-                  <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
-                    {t.kind === 'terminal' && <GateTerminalPane />}
-                    {t.kind === 'diff' && <PolicyDiffPane />}
-                    {t.kind === 'browser' && <SignOnPreviewPane />}
-                  </div>
-                ))}
+        {surfaceMode === 'overview' && <OverviewBoard onOpenAgentChat={openAgentChat} />}
+        <div className="hl-workspace-shell" hidden={surfaceMode !== 'agent'}>
+          <WorkspaceHeader
+            tabs={tabs}
+            activeTabId={activeTab.id}
+            onSelectTab={setActiveTabId}
+            onCloseTab={closeTab}
+            onOpenCommandT={() => setCmdTOpen(true)}
+          />
+          <div className="hl-chat-scroll">
+            <div className="hl-pane-wrap" hidden={activeTab.kind !== 'agent'}>
+              <AgentChatView isVisible={surfaceMode === 'agent' && activeTab.kind === 'agent'} />
             </div>
-            <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
-              <AgentStatusTicker />
-              <CommandComposer onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)} />
-            </div>
-          </>
-        )}
+            {tabs
+              .filter((t) => t.kind !== 'agent')
+              .map((t) => (
+                <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
+                  {t.kind === 'terminal' && <GateTerminalPane />}
+                  {t.kind === 'diff' && <PolicyDiffPane />}
+                  {t.kind === 'browser' && <SignOnPreviewPane />}
+                </div>
+              ))}
+          </div>
+          <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
+            <AgentStatusTicker />
+            <CommandComposer onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)} />
+          </div>
+        </div>
       </main>
 
       <div className={`hl-pane-slot right${showRight ? '' : ' is-collapsed'}`}>

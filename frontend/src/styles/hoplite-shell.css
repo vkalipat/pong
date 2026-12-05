@@ -221,6 +221,15 @@ input, select, textarea {
   outline: none;
 }
 
+.hl-workspace-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.hl-workspace-shell[hidden],
 .hl-pane-wrap[hidden],
 .hl-chat-composer[hidden] {
   display: none !important;

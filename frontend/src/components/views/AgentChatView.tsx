@@ -1,6 +1,6 @@
 // Active agent chat stream: conversation messages, inline PingOne Gate approval cards with
 // clean non-clumping gooey buttons, and the bottom ThinkingOrb harness ticker.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
 import { useCockpit } from '../../lib/cockpitController';
@@ -42,16 +42,41 @@ function formatRemaining(ms: number): string {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Wall clock that ticks once a second while `active`. */
-export function useLiveClock(active: boolean): number {
+/** Latest expiry timestamp (ms) among stored pending step-up cards, or null if none exist. */
+export function maxPendingStepUpExpiry(cards: readonly DecisionCard[]): number | null {
+  let maxExp: number | null = null;
+  for (const c of cards) {
+    if (c.kind === 'step-up' && c.status === 'pending') {
+      const exp = Date.parse(c.expiresAt);
+      if (Number.isFinite(exp) && (maxExp === null || exp > maxExp)) maxExp = exp;
+    }
+  }
+  return maxExp;
+}
+
+/** Wall clock that ticks once a second while `untilMs` is in the future, stopping cleanly on expiry. */
+export function useLiveClock(untilMs: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    if (untilMs === null) return;
+    const current = Date.now();
+    setNow(current);
+    if (current >= untilMs) return;
+    const t = window.setInterval(() => {
+      const tick = Date.now();
+      setNow(tick);
+      if (tick >= untilMs) window.clearInterval(t);
+    }, 1000);
     return () => window.clearInterval(t);
-  }, [active]);
-  return active ? Math.max(now, Date.now()) : now;
+  }, [untilMs]);
+  return now;
+}
+
+/** Returns true when a card is still actionable (non-expired pending step-up, or pending ask). */
+export function isCardActionablyPending(card: DecisionCard, now: number): boolean {
+  if (card.status !== 'pending') return false;
+  if (card.kind === 'step-up') return Date.parse(card.expiresAt) > now;
+  return true;
 }
 
 export function sortDecisionCards(cards: readonly DecisionCard[], activeSessionId: string): DecisionCard[] {
@@ -98,15 +123,19 @@ export function AgentStatusTicker() {
   );
 }
 
-export function AgentChatView() {
+export interface AgentChatViewProps {
+  readonly isVisible?: boolean;
+}
+
+export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
   const { controller, vm } = useCockpit();
   const session = vm.activeSession;
+  // Scope chat cards strictly to the active session; cross-session approvals live in Overview.
   const sessionCards = session
-    ? vm.state.cards.filter((c) => c.sessionId === session.id || c.crewId === session.crewId)
+    ? vm.state.cards.filter((c) => c.sessionId === session.id)
     : [];
   const cards = sortDecisionCards(sessionCards, vm.state.activeSessionId);
-  const hasLiveTimer = cards.some((c) => c.kind === 'step-up' && c.status === 'pending');
-  const now = useLiveClock(hasLiveTimer);
+  const now = useLiveClock(maxPendingStepUpExpiry(cards));
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
 
   const run = async (key: string, action: () => Promise<unknown>) => {
@@ -125,6 +154,29 @@ export function AgentChatView() {
 
   const bypass = vm.telemetry.bypassResults;
   const recentMessages = session ? session.messages.slice(-8) : [];
+  const lastMessageId = recentMessages[recentMessages.length - 1]?.id ?? null;
+  const lastMsgRef = useRef<HTMLDivElement>(null);
+  const prevMsgRef = useRef<{ sessionId: string | null; msgId: string | null }>({
+    sessionId: session?.id ?? null,
+    msgId: lastMessageId,
+  });
+
+  // Scroll only when a new message is appended to the same active session while Chat is visible.
+  useEffect(() => {
+    const prev = prevMsgRef.current;
+    const curSessionId = session?.id ?? null;
+    if (
+      isVisible &&
+      curSessionId !== null &&
+      prev.sessionId === curSessionId &&
+      prev.msgId !== null &&
+      lastMessageId !== null &&
+      lastMessageId !== prev.msgId
+    ) {
+      lastMsgRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    prevMsgRef.current = { sessionId: curSessionId, msgId: lastMessageId };
+  }, [session?.id, lastMessageId, isVisible]);
 
   return (
     <div className="conversation">
@@ -141,8 +193,12 @@ export function AgentChatView() {
 
       {recentMessages.length > 0 && (
         <div className="message-list" aria-label="Session messages">
-          {recentMessages.map((m) => (
-            <div key={m.id} className={`message-row ${m.role}`}>
+          {recentMessages.map((m, idx) => (
+            <div
+              key={m.id}
+              ref={idx === recentMessages.length - 1 ? lastMsgRef : undefined}
+              className={`message-row ${m.role}`}
+            >
               <div className="message-meta">
                 <span className="message-author">{m.author}</span>
                 {m.slackMeta && <span className="inline-chip mono">{m.slackMeta.channel}</span>}

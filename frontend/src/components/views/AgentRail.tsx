@@ -7,6 +7,7 @@ import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import type { SettingsTabId } from '../modals';
+import { isCardActionablyPending, maxPendingStepUpExpiry, useLiveClock } from './AgentChatView';
 import { SlackIcon } from './WorkspaceHeader';
 import '../../styles/extensions.css';
 
@@ -51,9 +52,15 @@ export function AgentRail({
       })
     : sessions;
 
+  const now = useLiveClock(maxPendingStepUpExpiry(cards));
+
   const pendingBySession = new Map<string, number>();
+  let totalPending = 0;
   for (const c of cards) {
-    if (c.status === 'pending') pendingBySession.set(c.sessionId, (pendingBySession.get(c.sessionId) ?? 0) + 1);
+    if (isCardActionablyPending(c, now)) {
+      totalPending += 1;
+      pendingBySession.set(c.sessionId, (pendingBySession.get(c.sessionId) ?? 0) + 1);
+    }
   }
 
   const activeRailKey = surfaceMode === 'overview' ? 'overview' : activeSessionId;
@@ -198,10 +205,10 @@ export function AgentRail({
               </span>
               <span className="hl-agent-name">Overview</span>
             </button>
-            {vm.pendingCount > 0 && (
+            {totalPending > 0 && (
               <div className="hl-agent-right">
-                <span className="hl-needs-badge" title={`${vm.pendingCount} pending approvals`}>
-                  {vm.pendingCount}
+                <span className="hl-needs-badge" title={`${totalPending} pending approvals`}>
+                  {totalPending}
                 </span>
               </div>
             )}

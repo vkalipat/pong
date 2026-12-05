@@ -1,6 +1,6 @@
 // Unified Pong Settings dialog matching the frosted floating-panel design system:
 // PingOne Gate & Environments, Model Route, Custom MCP Servers, and Slack Routing.
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
@@ -204,6 +204,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
   const setup = org.importedSetup;
   const check = validateOrgConfig(org);
 
+  const uid = useId();
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [rawJson, setRawJson] = useState('');
   const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -211,7 +212,27 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
 
   // Moving liquid highlight in left settings nav
   const navRef = useRef<HTMLDivElement>(null);
+  const navBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [navPill, setNavPill] = useState<{ top: number; height: number }>({ top: 0, height: 0 });
+
+  const onNavKeyDown = (idx: number) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const last = SETTINGS_TABS.length - 1;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') nextIdx = idx === last ? 0 : idx + 1;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') nextIdx = idx === 0 ? last : idx - 1;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = last;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    setTab(SETTINGS_TABS[nextIdx]!.id);
+    navBtnRefs.current[nextIdx]?.focus();
+  };
+
+  const gateStatus = !setup.preToolUseGateHook
+    ? { tone: 'err', label: 'Unprotected' }
+    : setup.hookOnFailure !== 'block'
+      ? { tone: 'warn', label: 'Fail-open' }
+      : { tone: 'ok', label: 'Enforced' };
   useEffect(() => {
     const wrap = navRef.current;
     const measure = () => {
@@ -313,15 +334,22 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                 />
               </Liquid.Item>
             )}
-            {SETTINGS_TABS.map((item) => (
+            {SETTINGS_TABS.map((item, idx) => (
               <button
                 key={item.id}
+                ref={(el) => {
+                  navBtnRefs.current[idx] = el;
+                }}
+                id={`${uid}-tab-${item.id}`}
                 type="button"
                 role="tab"
+                tabIndex={tab === item.id ? 0 : -1}
+                aria-controls={`${uid}-panel`}
                 data-set-tab={item.id}
                 className={`set-nav-btn${tab === item.id ? ' active' : ''}`}
                 aria-selected={tab === item.id}
                 onClick={() => setTab(item.id)}
+                onKeyDown={onNavKeyDown(idx)}
               >
                 {item.label}
               </button>
@@ -329,13 +357,18 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
           </Liquid>
         </nav>
 
-        <div className="set-content" role="tabpanel">
+        <div
+          id={`${uid}-panel`}
+          className="set-content"
+          role="tabpanel"
+          aria-labelledby={`${uid}-tab-${tab}`}
+        >
           {tab === 'pingone' && (
             <div className="set-pane">
               <div className="set-pane-head">
                 <h3 className="set-pane-title">PingOne Gate</h3>
-                <span className={`set-status-dot${setup.preToolUseGateHook ? ' ok' : ' err'}`}>
-                  {setup.preToolUseGateHook ? 'Enforced' : 'Unprotected'}
+                <span className={`set-status-dot ${gateStatus.tone}`}>
+                  {gateStatus.label}
                 </span>
               </div>
 

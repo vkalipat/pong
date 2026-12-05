@@ -1,13 +1,20 @@
 // Central Overview board accessible from the left rail: aggregates Pending Approvals,
 // Active Agents, and the PingOne Gate Audit Trail so individual chats stay uncluttered.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarStateForSession, avatarTypeForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS, CREW_TEMPLATES, THINKING_EFFORTS } from '../../lib/orgConfig';
-import { DecisionAskCard, sortDecisionCards, StepUpApprovalCard, useLiveClock } from './AgentChatView';
+import {
+  DecisionAskCard,
+  isCardActionablyPending,
+  maxPendingStepUpExpiry,
+  sortDecisionCards,
+  StepUpApprovalCard,
+  useLiveClock,
+} from './AgentChatView';
 import { AuditTrailView } from './AuditTrailView';
 import '../../styles/extensions.css';
 
@@ -29,15 +36,17 @@ export interface OverviewBoardProps {
 export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
   const { controller, vm } = useCockpit();
   const { sessions, cards: allCards } = vm.state;
+  const uid = useId();
   const [section, setSection] = useState<OverviewSectionId>('approvals');
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
 
   const cards = sortDecisionCards(allCards, vm.state.activeSessionId);
-  const hasLiveTimer = section === 'approvals' && cards.some((c) => c.kind === 'step-up' && c.status === 'pending');
-  const now = useLiveClock(hasLiveTimer);
+  const now = useLiveClock(maxPendingStepUpExpiry(cards));
+  const livePendingCount = cards.filter((c) => isCardActionablyPending(c, now)).length;
 
   // Moving liquid tab indicator for Overview sub-tabs
   const tabWrapRef = useRef<HTMLDivElement>(null);
+  const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number }>({
     left: 0,
     top: 0,
@@ -60,7 +69,20 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [section, vm.pendingCount]);
+  }, [section, livePendingCount]);
+
+  const onTabKeyDown = (idx: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    const last = OVERVIEW_TABS.length - 1;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = idx === last ? 0 : idx + 1;
+    else if (e.key === 'ArrowLeft') nextIdx = idx === 0 ? last : idx - 1;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = last;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    setSection(OVERVIEW_TABS[nextIdx]!.id);
+    tabBtnRefs.current[nextIdx]?.focus();
+  };
 
   const run = async (key: string, action: () => Promise<unknown>) => {
     if (busy.has(key)) return;
@@ -130,19 +152,26 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
                 />
               </Liquid.Item>
             )}
-            {OVERVIEW_TABS.map((t) => (
+            {OVERVIEW_TABS.map((t, idx) => (
               <button
                 key={t.id}
+                ref={(el) => {
+                  tabBtnRefs.current[idx] = el;
+                }}
+                id={`${uid}-tab-${t.id}`}
                 type="button"
                 role="tab"
+                tabIndex={section === t.id ? 0 : -1}
+                aria-controls={`${uid}-panel`}
                 data-ov={t.id}
                 className={`hl-goo-tab${section === t.id ? ' active' : ''}`}
                 aria-selected={section === t.id}
                 onClick={() => setSection(t.id)}
+                onKeyDown={onTabKeyDown(idx)}
               >
                 {t.label}
-                {t.id === 'approvals' && vm.pendingCount > 0 && (
-                  <span className="hl-tab-badge">{vm.pendingCount}</span>
+                {t.id === 'approvals' && livePendingCount > 0 && (
+                  <span className="hl-tab-badge">{livePendingCount}</span>
                 )}
               </button>
             ))}
@@ -150,7 +179,12 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
         </div>
       </header>
 
-      <div className="hl-chat-scroll">
+      <div
+        id={`${uid}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${uid}-tab-${section}`}
+        className="hl-chat-scroll"
+      >
         {section === 'approvals' && (
           <div className="conversation">
             {cards.map((card) => {
@@ -245,7 +279,7 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
           </div>
         )}
 
-        {section === 'trail' && <AuditTrailView />}
+        {section === 'trail' && <AuditTrailView onHijackCreated={() => setSection('approvals')} />}
       </div>
     </div>
   );

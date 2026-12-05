@@ -217,9 +217,7 @@ export function GateTerminalPane() {
       const pendingStepUps = vm.state.cards.filter(
         (c): c is StepUpCard => c.kind === 'step-up' && c.status === 'pending',
       );
-      const step =
-        pendingStepUps.find((c) => c.sessionId === session?.id) ??
-        pendingStepUps.find((c) => session !== undefined && c.crewId === session.crewId);
+      const step = pendingStepUps.find((c) => c.sessionId === session?.id);
       if (step) {
         step.changes.forEach((c, i) => {
           out.push({
