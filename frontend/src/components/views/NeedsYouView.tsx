@@ -12,8 +12,6 @@ const DANGER_LABELS: Readonly<Record<DangerFlagKind, string>> = {
   'identity-provider': 'Modifies an identity provider',
 };
 
-const OPTION_DOTS = ['#4ade80', '#fb7185', '#fbbf24', '#38bdf8'];
-
 const ShieldIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -87,6 +85,7 @@ export function NeedsYouView() {
 
   return (
     <div className="conversation">
+      <h2 className="sr-only">Needs you</h2>
       {vm.telemetry.lastNotice && (
         <div className="tool-row" role="status">
           <div className="tool-row-left">
@@ -184,7 +183,7 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
       <div className="card-header">
         <div className="card-header-left">
           <h3 className="card-title">PingOne Step-Up Approval</h3>
-          <span className="card-meta mono">{card.environment}</span>
+          <span className="card-meta">{card.crewName} · <span className="mono">{card.environment}</span></span>
         </div>
         {!pending || expired ? (
           <span className="card-chip">{expired ? 'Expired' : card.status}</span>
@@ -203,11 +202,14 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
 
         {card.dangerFlags.map((flag) => {
           const change = card.changes.find((c) => c.dangerFlag === flag);
-          const lead = change ? change.summary.split(':')[0] : DANGER_LABELS[flag];
+          const flagLabel = DANGER_LABELS[flag];
           return (
             <div key={flag} className="danger-callout" role="alert">
               <AlertIcon />
-              <span>{lead}</span>
+              <span>
+                {flagLabel}
+                {change ? ` · ${change.summary}` : ''}
+              </span>
             </div>
           );
         })}
@@ -229,6 +231,10 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
               <div>
                 <div className="field-label">Expires</div>
                 <div className="approval-timer">{formatRemaining(remaining)}</div>
+              </div>
+              <div>
+                <div className="field-label">Mode</div>
+                <div className="card-meta">Local simulation</div>
               </div>
             </div>
             <div className="action-row">
@@ -271,10 +277,14 @@ interface AskCardViewProps {
 
 function AskCardView({ card, busy, onAnswer }: AskCardViewProps) {
   const chosen = card.options.find((o) => o.id === card.selectedOptionId);
+  const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
   return (
     <article className="needs-card">
       <div className="card-header">
-        <h3 className="card-title">{card.title}</h3>
+        <div className="card-header-left">
+          <h3 className="card-title">{card.title}</h3>
+          <span className="card-meta">{card.crewName}</span>
+        </div>
         {card.status !== 'pending' && <span className="card-chip">Answered</span>}
       </div>
 
@@ -282,18 +292,23 @@ function AskCardView({ card, busy, onAnswer }: AskCardViewProps) {
         <div className="decision-question">{card.prompt}</div>
         {card.status === 'pending' ? (
           <div className="decision-options">
-            {card.options.map((opt, i) => (
-              <button
-                key={opt.id}
-                className="option-btn"
-                type="button"
-                disabled={busy}
-                onClick={() => onAnswer(opt.id)}
-              >
-                <span className="status-dot" style={{ background: OPTION_DOTS[i % OPTION_DOTS.length] }} />
-                {opt.label}
-              </button>
-            ))}
+            {card.options.map((opt, i) => {
+              const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
+              return (
+                <button
+                  key={opt.id}
+                  className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
+                  type="button"
+                  disabled={busy}
+                  title={opt.description}
+                  onClick={() => onAnswer(opt.id)}
+                >
+                  <span className="status-dot" style={{ background: dotColor }} />
+                  <span>{opt.label}</span>
+                  {opt.description ? <span className="option-desc">{opt.description}</span> : null}
+                </button>
+              );
+            })}
           </div>
         ) : (
           <div className="resolved-banner approved">

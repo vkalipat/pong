@@ -60,10 +60,12 @@ export function TrailView() {
               <span className="trail-seq">#{e.seq}</span>
               <span className="tool-pill mono">{e.tool}</span>
               <span className={`decision-chip ${decisionTone(e.decision)}`}>{e.decision}</span>
-              <span className="trail-time">{new Date(e.timestamp).toLocaleTimeString()}</span>
+              <span className="trail-time">{new Date(e.timestamp).toLocaleString()}</span>
             </div>
             <div className="trail-summary">{e.summary}</div>
             <dl className="trail-grid">
+              <dt>Crew</dt>
+              <dd>{e.crewName}</dd>
               <dt>Owner</dt>
               <dd>{e.owner}</dd>
               {e.planSha256 && (
@@ -76,6 +78,12 @@ export function TrailView() {
                 <>
                   <dt>CIBA</dt>
                   <dd className="mono">{e.cibaRequestId}</dd>
+                </>
+              )}
+              {e.pingOneTokenFingerprint && (
+                <>
+                  <dt>Token</dt>
+                  <dd className="mono">{e.pingOneTokenFingerprint}</dd>
                 </>
               )}
               {e.readbackSummary && (

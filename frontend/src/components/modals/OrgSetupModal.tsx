@@ -80,7 +80,7 @@ export function ModalFrame({ title, subtitle, wide, onClose, children }: ModalFr
       >
         <div className="modal-header">
           <div>
-            <div className="modal-title" id={titleId}>{title}</div>
+            <h2 className="modal-title" id={titleId}>{title}</h2>
             {subtitle && <div className="card-meta">{subtitle}</div>}
           </div>
           <button className="round-btn" type="button" aria-label="Close" onClick={onClose}>

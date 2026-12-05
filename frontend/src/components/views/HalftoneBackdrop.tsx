@@ -87,6 +87,7 @@ export function HalftoneSceneChip() {
         className="scene-chip"
         type="button"
         aria-expanded={open}
+        aria-label={`Choose scene, ${vm.activeBackground.title} (${pad2(vm.activeBackground.index)} of ${HALFTONE_BACKGROUNDS.length})`}
         onClick={() => setOpen((o) => !o)}
         title={vm.activeBackground.description}
       >
