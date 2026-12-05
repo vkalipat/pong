@@ -15,7 +15,9 @@ import { PixelGridPopover } from './PixelGridPopover';
 import { useCockpit } from '../../lib/cockpitController';
 import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
 import {
+  checkLocalModelInstalled,
   createLocalSttClient,
+  LOCAL_VOICE_MODELS,
   type SttController,
 } from '../../lib/localSttClient';
 import { CLAUDE_MODELS } from '../../lib/orgConfig';
@@ -141,6 +143,25 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     window.clearTimeout(t.finalize);
     t.words = t.partial = t.finalize = undefined;
   }, []);
+
+  // Auto-select an installed local speech model if the default is missing offline
+  useEffect(() => {
+    let alive = true;
+    const currentId = controller.getSnapshot().state.composer.voiceModelId;
+    void (async () => {
+      if (await checkLocalModelInstalled(currentId)) return;
+      for (const m of LOCAL_VOICE_MODELS) {
+        if (m.id === currentId) continue;
+        if (await checkLocalModelInstalled(m.id)) {
+          if (alive) controller.updateComposer({ voiceModelId: m.id, voiceModelStatus: 'ready' });
+          return;
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [controller]);
 
   // Drive VoiceBeam level smoothly during simulated listening and transcribing
   useEffect(() => {
@@ -491,7 +512,11 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
     ? customMcpServers.filter((s) => isMcpOn(session.enabledMcpServers, s)).length
     : 0;
   const activeSelectableTools = session
-    ? SELECTABLE_TOOLS.filter((t) => session.allowedTools.includes(t.id)).length
+    ? SELECTABLE_TOOLS.filter((t) =>
+        t.id === 'pingone'
+          ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
+          : session.allowedTools.includes(t.id),
+      ).length
     : 0;
   const activeToolsCount = activeSelectableTools + activeCustomMcp;
 
@@ -737,7 +762,10 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
           {open?.id === 'tools' && session && (
             <>
               {SELECTABLE_TOOLS.map((t) => {
-                const on = session.allowedTools.includes(t.id);
+                const on =
+                  t.id === 'pingone'
+                    ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
+                    : session.allowedTools.includes(t.id);
                 return (
                   <button
                     key={t.id}
@@ -745,7 +773,15 @@ export function VoiceComposer({ onOpenOrgModal }: VoiceComposerProps) {
                     className="iv-pop-item"
                     role="menuitemcheckbox"
                     aria-checked={on}
-                    onClick={() => controller.toggleSessionTool(session.id, t.id)}
+                    onClick={() => {
+                      const nextOn = !on;
+                      if (session.allowedTools.includes(t.id) !== nextOn) {
+                        controller.toggleSessionTool(session.id, t.id);
+                      }
+                      if (t.id === 'pingone' && session.enabledMcpServers.includes('mcp-pong-gate') !== nextOn) {
+                        controller.toggleSessionMcpServer(session.id, 'mcp-pong-gate');
+                      }
+                    }}
                   >
                     <span className="pop-label">{t.label}</span>
                     <span className="pop-right">

@@ -995,12 +995,27 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sc-rescan.is-scanning svg,
-  .gb-level,
-  .iv-pop {
+  .gb-level {
     animation: none;
   }
   .gb-thumb,
   .tv-tick {
     transition: none;
+  }
+}
+
+/* Container-responsive compact composer controls (placed after base widget rules so cascade wins) */
+@container chat (max-width: 560px) {
+  .iv-controls {
+    padding: 6px 12px 12px;
+  }
+  .iv-link-btn {
+    height: 34px;
+    padding: 0 11px;
+  }
+  .iv-round,
+  .iv-send {
+    width: 34px;
+    height: 34px;
   }
 }

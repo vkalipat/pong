@@ -75,9 +75,9 @@ void main() {
   vec3 cPrev = texture(uPrev, uvPrev).rgb;
   vec3 col = mix(cPrev, cCurr, smoothstep(0.0, 1.0, uMix));
 
-  // Fine native-density Bayer dither pulse + pointer-reactive light ripple
+  // Fine native-density Bayer dither pulse + pointer-reactive light ripple (modulo 8 preserves precision on tall viewports)
   float ditherStep = max(1.0, uDpr);
-  float bayer = bayer8(floor(gl_FragCoord.xy / ditherStep)) - 0.5;
+  float bayer = bayer8(mod(floor(gl_FragCoord.xy / ditherStep), 8.0)) - 0.5;
   float wave = sin(uTime * 0.7 + vUv.x * 5.0 - vUv.y * 3.2) * 0.024
              + cos(uTime * 0.42 + vUv.y * 6.4) * 0.014;
 

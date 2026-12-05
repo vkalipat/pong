@@ -32,7 +32,7 @@
   /* Clear light frosted glass so landmarks shine cleanly through every panel */
   --glass-rail: linear-gradient(180deg, rgba(8, 12, 16, 0.16) 0%, rgba(8, 12, 16, 0.28) 100%);
   --glass-head: rgba(8, 12, 16, 0.14);
-  --glass-panel: rgba(8, 12, 16, 0.40);
+  --glass-panel: rgba(8, 12, 16, 0.52);
   --glass-panel-hover: rgba(255, 255, 255, 0.08);
   --glass-modal: rgba(12, 15, 19, 0.90);
   --glass-control: rgba(255, 255, 255, 0.10);
@@ -680,12 +680,12 @@ input, select, textarea {
 
 .hl-goo-pill {
   position: absolute;
-  top: 2px;
+  top: 0;
   left: 0;
-  height: calc(100% - 4px);
+  height: 28px;
   border-radius: var(--r-sm);
   pointer-events: none;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hl-goo-tab {

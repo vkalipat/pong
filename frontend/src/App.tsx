@@ -111,14 +111,19 @@ function CockpitShell() {
 
   // Liquid moving-droplet pill measurement for inspector filter tabs
   const filterWrapRef = useRef<HTMLDivElement>(null);
-  const [filterPill, setFilterPill] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
+  const [filterPill, setFilterPill] = useState<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
 
   useEffect(() => {
     const wrap = filterWrapRef.current;
     const measure = () => {
       const btn = wrap?.querySelector<HTMLButtonElement>(`[data-filter="${filter}"]`);
       if (!wrap || !btn) return;
-      setFilterPill({ left: btn.offsetLeft, width: btn.offsetWidth });
+      setFilterPill({ left: btn.offsetLeft, top: btn.offsetTop, width: btn.offsetWidth, height: btn.offsetHeight });
     };
     measure();
     const ro = wrap ? new ResizeObserver(measure) : null;
@@ -373,8 +378,9 @@ function CockpitShell() {
                     <span
                       className="hl-goo-pill"
                       style={{
-                        transform: `translateX(${filterPill.left}px)`,
+                        transform: `translate(${filterPill.left}px, ${filterPill.top}px)`,
                         width: filterPill.width,
+                        height: filterPill.height,
                       }}
                       aria-hidden="true"
                     />

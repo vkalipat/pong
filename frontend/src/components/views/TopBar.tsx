@@ -52,7 +52,12 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
   const title = session ? sessionDisplayTitle(session, bg) : 'Pong';
 
   const navWrapRef = useRef<HTMLDivElement>(null);
-  const [pill, setPill] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
+  const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
   const isAgentTab = activeTabId === 'tab-agent';
   const activeNavKey = isAgentTab ? `view-${activeView}` : activeTabId;
 
@@ -61,10 +66,10 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
     const measure = () => {
       const el = wrap?.querySelector<HTMLElement>(`[data-nav="${activeNavKey}"]`);
       if (!wrap || !el) {
-        setPill({ left: 0, width: 0 });
+        setPill({ left: 0, top: 0, width: 0, height: 0 });
         return;
       }
-      setPill({ left: el.offsetLeft, width: el.offsetWidth });
+      setPill({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
     };
     measure();
     const ro = wrap ? new ResizeObserver(measure) : null;
@@ -115,7 +120,11 @@ export function TopBar({ tabs, activeTabId, onSelectTab, onCloseTab, onOpenComma
             >
               <span
                 className="hl-goo-pill"
-                style={{ transform: `translateX(${pill.left}px)`, width: pill.width }}
+                style={{
+                  transform: `translate(${pill.left}px, ${pill.top}px)`,
+                  width: pill.width,
+                  height: pill.height,
+                }}
                 aria-hidden="true"
               />
             </Liquid.Item>

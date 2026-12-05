@@ -706,6 +706,12 @@ button.inline-chip:hover:not(:disabled) {
   color: var(--ink-2);
 }
 
+.chat-thinking-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .chat-thinking-label {
   letter-spacing: var(--track-meta);
 }
@@ -722,6 +728,7 @@ button.inline-chip:hover:not(:disabled) {
   -webkit-backdrop-filter: blur(12px) saturate(130%);
   border: 1px solid var(--line-1);
   border-radius: var(--r-md);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .tool-row {
@@ -894,6 +901,13 @@ button.inline-chip:hover:not(:disabled) {
   line-height: var(--leading-card);
   color: var(--signal-amber);
   font-variant-numeric: tabular-nums;
+}
+
+.approval-env {
+  font-size: var(--text-card);
+  font-weight: 400;
+  line-height: var(--leading-card);
+  color: var(--ink-2);
 }
 
 .action-row {
@@ -1547,17 +1561,5 @@ button.inline-chip:hover:not(:disabled) {
   .trail-verify {
     flex-direction: column;
     align-items: flex-start;
-  }
-  .iv-controls {
-    padding: 6px 12px 12px;
-  }
-  .iv-link-btn {
-    height: 34px;
-    padding: 0 11px;
-  }
-  .iv-round,
-  .iv-send {
-    width: 34px;
-    height: 34px;
   }
 }

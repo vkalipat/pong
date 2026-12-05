@@ -63,7 +63,11 @@ function sortCards(cards: readonly DecisionCard[], activeSessionId: string): Dec
 export function NeedsYouView() {
   const { controller, vm } = useCockpit();
   const session = vm.activeSession;
-  const cards = sortCards(vm.state.cards, vm.state.activeSessionId);
+  // Scope cards to the active agent/crew so approval controls always match the active session header.
+  const sessionCards = session
+    ? vm.state.cards.filter((c) => c.sessionId === session.id || c.crewId === session.crewId)
+    : vm.state.cards;
+  const cards = sortCards(sessionCards, vm.state.activeSessionId);
   const hasLiveTimer = cards.some((c) => c.kind === 'step-up' && c.status === 'pending');
   const now = useNow(hasLiveTimer);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -107,7 +111,9 @@ export function NeedsYouView() {
       <h2 className="sr-only">Needs you</h2>
       {session && showOrb && (
         <div className="chat-thinking-row" aria-live="polite">
-          <ThinkingOrb state={orbStateForSession(session.status, voiceStatus)} size={20} theme="dark" />
+          <span className="chat-thinking-orb" aria-hidden="true">
+            <ThinkingOrb state={orbStateForSession(session.status, voiceStatus)} size={20} theme="dark" />
+          </span>
           <span className="chat-thinking-label">{orbLabel}</span>
         </div>
       )}
@@ -252,6 +258,10 @@ function StepUpCardView({ card, now, busy, onApprove, onDeny }: StepUpCardViewPr
               <div>
                 <div className="field-label">Approval code</div>
                 <div className="approval-code">{card.bindingCode}</div>
+              </div>
+              <div>
+                <div className="field-label">Environment</div>
+                <div className="approval-env mono">{card.environment}</div>
               </div>
               <div>
                 <div className="field-label">Expires</div>
