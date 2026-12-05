@@ -15,7 +15,12 @@ import { ThinkingOrb } from 'thinking-orbs';
 import { PixelGridPopover } from './PixelGridPopover';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
 import { useCockpit } from '../../lib/cockpitController';
-import { SELECTABLE_TOOLS } from '../../lib/agentAvatars';
+import {
+  BUILTIN_TOOLS,
+  canEnableMcpOnSession,
+  getCustomMcpServers,
+  isMcpServerEnabledOnSession,
+} from '../../lib/toolRegistry';
 import {
   checkLocalModelInstalled,
   createLocalSttClient,
@@ -49,9 +54,6 @@ const PARTIAL_INTERVAL_MS = 1500;
 const SIM_WORD_MS = 210;
 const SIM_FINALIZE_MS = 650;
 const HINT_MS = 4500;
-
-const isMcpOn = (enabled: readonly string[], server: { id: string; name: string }) =>
-  enabled.includes(server.id) || enabled.includes(server.name);
 
 const joinText = (a: string, b: string) => [a.trim(), b.trim()].filter(Boolean).join(' ');
 
@@ -91,9 +93,10 @@ const POPOVER_LABELS: Readonly<Record<PopoverId, string>> = {
 
 export interface CommandComposerProps {
   readonly onOpenSettings?: (tab?: SettingsTabId) => void;
+  readonly modalOpen?: boolean;
 }
 
-export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
+export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandComposerProps) {
   const { controller, vm } = useCockpit();
   const { composer, orgConfig } = vm.state;
   const session = vm.activeSession;
@@ -491,6 +494,10 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
     setOpen(null);
   }, []);
 
+  useEffect(() => {
+    if (modalOpen) setOpen(null);
+  }, [modalOpen]);
+
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
     for (const f of Array.from(e.target.files ?? [])) {
       const id = `att-file-${f.name}-${f.size}-${f.lastModified}`;
@@ -510,15 +517,13 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
   const effortIndex = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === effortId));
   const effortSpec = THINKING_EFFORTS[effortIndex] ?? THINKING_EFFORTS[2]!;
 
-  // Show only user-imported custom MCP servers here (PingOne is already a first-class tool above).
-  const customMcpServers = orgConfig.importedSetup.mcpServers.filter(
-    (s) => s.id !== 'mcp-pong-gate' && s.id !== 'mcp-pingone' && s.name.toLowerCase() !== 'pingone',
-  );
+  // Show custom MCP connectors here (PingOne is already a first-class tool above).
+  const customMcpServers = getCustomMcpServers(orgConfig);
   const activeCustomMcp = session
-    ? customMcpServers.filter((s) => isMcpOn(session.enabledMcpServers, s)).length
+    ? customMcpServers.filter((s) => isMcpServerEnabledOnSession(session, s)).length
     : 0;
   const activeSelectableTools = session
-    ? SELECTABLE_TOOLS.filter((t) =>
+    ? BUILTIN_TOOLS.filter((t) =>
         t.id === 'pingone'
           ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
           : session.allowedTools.includes(t.id),
@@ -786,7 +791,7 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
 
           {open?.id === 'tools' && session && (
             <>
-              {SELECTABLE_TOOLS.map((t) => {
+              {BUILTIN_TOOLS.map((t) => {
                 const on =
                   t.id === 'pingone'
                     ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
@@ -820,7 +825,8 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
                 <>
                   <div className="iv-pop-sep" />
                   {customMcpServers.map((s) => {
-                    const on = isMcpOn(session.enabledMcpServers, s);
+                    const on = isMcpServerEnabledOnSession(session, s);
+                    const allowedInMode = on || canEnableMcpOnSession(session, s);
                     return (
                       <button
                         key={s.id}
@@ -828,6 +834,8 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
                         className="iv-pop-item"
                         role="menuitemcheckbox"
                         aria-checked={on}
+                        disabled={!allowedInMode}
+                        title={allowedInMode ? s.endpointOrCommand : 'Enable Gate in Settings → Connectors for gated mode'}
                         onClick={() => {
                           if (!on) return controller.toggleSessionMcpServer(session.id, s.id);
                           for (const key of new Set([s.id, s.name])) {
@@ -837,7 +845,11 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
                       >
                         <span className="pop-label">{s.name}</span>
                         <span className="pop-right">
-                          <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                          {!allowedInMode ? (
+                            <span className="iv-pop-note">Gate req</span>
+                          ) : (
+                            <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                          )}
                         </span>
                       </button>
                     );
@@ -857,7 +869,7 @@ export function CommandComposer({ onOpenSettings }: CommandComposerProps) {
                       onOpenSettings('mcp');
                     }}
                   >
-                    <span className="pop-label">Add MCP…</span>
+                    <span className="pop-label">Connectors…</span>
                   </button>
                 </>
               )}

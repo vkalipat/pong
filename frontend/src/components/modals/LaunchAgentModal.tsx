@@ -3,8 +3,9 @@ import { useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { useCockpit } from '../../lib/cockpitController';
 import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halftoneAllocator';
-import { avatarTypeForSession, SELECTABLE_TOOLS } from '../../lib/agentAvatars';
+import { avatarTypeForSession } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS } from '../../lib/orgConfig';
+import { BUILTIN_TOOLS, getCustomMcpServers } from '../../lib/toolRegistry';
 import type { ClaudeModelId } from '../../types/cockpit';
 import { ModalFrame } from './SettingsModal';
 import { PixelSelect } from '../widgets/PixelGridPopover';
@@ -22,18 +23,30 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
   const { orgConfig, slackWorkspace, backgroundAssignments } = vm.state;
 
   const nextScene = getHalftoneByIndex(allocateNextHalftoneIndex(Object.values(backgroundAssignments)));
+  const customConnectors = getCustomMcpServers(orgConfig);
   const [name, setName] = useState('');
   const [model, setModel] = useState<ClaudeModelId>(orgConfig.defaultModel);
   const [environment, setEnvironment] = useState(orgConfig.pingOneSandboxEnv);
   const [selectedTools, setSelectedTools] = useState<string[]>(['pingone', 'terminal']);
+  const [selectedMcps, setSelectedMcps] = useState<string[]>(() =>
+    customConnectors.filter((c) => c.enabled).map((c) => c.id),
+  );
 
   const toggleTool = (id: string) => {
     setSelectedTools((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));
   };
 
+  const toggleMcp = (id: string) => {
+    setSelectedMcps((prev) => (prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]));
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const custom = name.trim();
+    const enabledMcps = [
+      ...(selectedTools.includes('pingone') ? ['mcp-pong-gate'] : []),
+      ...selectedMcps,
+    ];
     const created = controller.createAgent({
       name: custom || nextScene.title,
       displayTitle: custom || nextScene.title,
@@ -41,6 +54,7 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
       model,
       environment: environment.trim() || undefined,
       allowedTools: selectedTools,
+      enabledMcpServers: enabledMcps,
       slackChannels: slackWorkspace.defaultChannels.length ? slackWorkspace.defaultChannels : ['#pong-demo'],
     });
     onCreated?.(created.id);
@@ -89,7 +103,7 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
         <div className="field">
           <span className="field-label">Tools</span>
           <div className="tool-toggle-grid">
-            {SELECTABLE_TOOLS.map((t) => {
+            {BUILTIN_TOOLS.map((t) => {
               const on = selectedTools.includes(t.id);
               return (
                 <button
@@ -100,6 +114,21 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
                   onClick={() => toggleTool(t.id)}
                 >
                   <span>{t.label}</span>
+                  <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
+                </button>
+              );
+            })}
+            {customConnectors.map((m) => {
+              const on = selectedMcps.includes(m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`tool-toggle-btn${on ? ' on' : ''}`}
+                  aria-pressed={on}
+                  onClick={() => toggleMcp(m.id)}
+                >
+                  <span>{m.name}</span>
                   <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
                 </button>
               );

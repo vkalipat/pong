@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCockpitController } from './cockpitController';
 import { computePlanSha256 } from './gateEngine';
+import { createMcpServerFromPreset } from './toolRegistry';
 
 describe('CockpitController', () => {
   it('hydrates demo fixtures with a pending step-up card, ask cards, and verified trail', async () => {
@@ -269,6 +270,68 @@ describe('CockpitController', () => {
     const revokedMsg = ctrl.getSnapshot().state.sessions.find((s) => s.id === s1.id)!.messages.at(-1);
     expect(revokedMsg?.author).toBe('Tool Policy');
     expect(revokedMsg?.text).toMatch(/PingOne Gate tool was disabled/i);
+    ctrl.dispose();
+  });
+
+  it('manages MCP connectors end-to-end across context, checks, turns, and onboarding', async () => {
+    const ctrl = createCockpitController();
+    await ctrl.init();
+
+    const gh = createMcpServerFromPreset('github', { enabled: true })!;
+    const added = ctrl.addMcpServer(gh);
+    expect(added).toEqual({ added: true, activated: true });
+
+    const vmAfterAdd = ctrl.getSnapshot();
+    const schemaSlice = vmAfterAdd.telemetry.contextSlices.find((s) => s.id === 'mcp')!;
+    expect(schemaSlice.detail).toContain('github');
+    expect(vmAfterAdd.telemetry.sessionChecks.some((c) => c.name === 'github.mcp')).toBe(true);
+
+    // Connector-aware turn executes against the enabled connector
+    const activeId = vmAfterAdd.activeSession!.id;
+    ctrl.updateSessionModel(activeId, 'claude-haiku-5-5');
+    ctrl.sendDirectiveToSession(activeId, 'check github pull requests');
+    await new Promise((r) => setTimeout(r, 460));
+    expect(ctrl.getSnapshot().activeSession!.messages.at(-1)?.text).toMatch(/Queried github connector/i);
+
+    // Turning connector off disables it on active session and blocks ungated toggle in gate-enforced mode
+    ctrl.setOrgMcpServerState(gh.id, { enabled: false, gatedByPingOne: false });
+    expect(ctrl.getSnapshot().activeSession!.enabledMcpServers).not.toContain(gh.id);
+    ctrl.updateSessionHarnessMode(activeId, 'gate-enforced');
+    expect(ctrl.setOrgMcpServerState(gh.id, { enabled: true }).blockedByGate).toBe(true);
+
+    // Removing a custom connector cleans sessions; removing mcp-pong-gate is refused
+    expect(ctrl.removeMcpServer('mcp-pong-gate')).toBe(false);
+    expect(ctrl.removeMcpServer(gh.id)).toBe(true);
+    expect(ctrl.getSnapshot().state.orgConfig.importedSetup.mcpServers.some((m) => m.id === gh.id)).toBe(false);
+
+    // Onboarding applies identity, model, tools, preset connectors, and Slack channel cleanly
+    const linear = createMcpServerFromPreset('linear', { enabled: true })!;
+    ctrl.completeOnboarding({
+      userDisplayName: 'Vedant',
+      userEmail: 'vedant@pingidentity.com',
+      pingOneHomeEnv: 'home-main',
+      pingOneSandboxEnv: 'retail-sandbox',
+      pingOneSsoEnabled: true,
+      route: 'bedrock',
+      bedrockRegion: 'us-west-2',
+      bedrockRoleArn: 'arn:aws:iam::123456789012:role/pong-bedrock',
+      defaultModel: 'claude-sonnet-5-5',
+      starterTools: ['pingone', 'terminal'],
+      addedMcpServers: [linear],
+      defaultSlackChannel: '#ping-ops',
+    });
+
+    const afterOb = ctrl.getSnapshot();
+    expect(afterOb.state.orgConfig.userDisplayName).toBe('Vedant');
+    expect(afterOb.state.orgConfig.route).toBe('bedrock');
+    expect(afterOb.activeSession!.model).toBe('claude-sonnet-5-5');
+    expect(afterOb.activeSession!.environment).toBe('retail-sandbox');
+    expect(afterOb.activeSession!.allowedTools).toContain('pingone');
+    expect(afterOb.activeSession!.allowedTools).toContain('terminal');
+    expect(afterOb.activeSession!.allowedTools).not.toContain('slack');
+    expect(afterOb.activeSession!.allowedTools).toContain('read_brief');
+    expect(afterOb.activeSession!.enabledMcpServers).toContain('mcp-linear');
+    expect(afterOb.state.slackWorkspace.defaultChannels).toContain('#ping-ops');
     ctrl.dispose();
   });
 });

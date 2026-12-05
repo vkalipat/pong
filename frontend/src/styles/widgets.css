@@ -368,6 +368,11 @@
 }
 
 .iv-pop-check { color: #5eead4; }
+.iv-pop-note {
+  font-size: 11px;
+  color: #fde68a;
+  white-space: nowrap;
+}
 
 .iv-switch {
   position: relative;

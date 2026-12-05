@@ -25,7 +25,7 @@ export type OverviewSectionId = 'approvals' | 'agents' | 'trail';
 const OVERVIEW_TABS: readonly { readonly id: OverviewSectionId; readonly label: string }[] = [
   { id: 'approvals', label: 'Approvals' },
   { id: 'agents', label: 'Agents' },
-  { id: 'trail', label: 'Audit Trail' },
+  { id: 'trail', label: 'Audit' },
 ];
 
 const labelOf = <T extends string>(list: readonly { readonly id: T; readonly label: string }[], id: T) =>

@@ -12,8 +12,15 @@ import type {
   StepUpCard,
   ThinkingEffort,
 } from '../types/cockpit';
-import { SELECTABLE_TOOLS } from './agentAvatars';
 import { CLAUDE_MODELS } from './orgConfig';
+import {
+  BUILTIN_TOOLS,
+  getCustomMcpSchemaTokens,
+  getCustomMcpServers,
+  getToolSchemaTokens,
+  isMcpServerEnabledOnSession,
+  normalizeMcpSlug,
+} from './toolRegistry';
 
 export interface ModelRuntimeProfile {
   readonly id: ClaudeModelId;
@@ -130,13 +137,6 @@ export const EFFORT_PROFILES: Readonly<Record<ThinkingEffort, EffortRuntimeProfi
   max: { id: 'max', baseThinkingTokens: 44_000, checkDepthScale: 1.35, orbDotDensity: 1.65, deepVerification: true },
 };
 
-const TOOL_SCHEMA_TOKENS: Readonly<Record<string, number>> = {
-  pingone: 16_400,
-  terminal: 5_200,
-  browser: 8_400,
-  slack: 5_800,
-};
-
 const ATTACHMENT_TOKENS: Readonly<Record<ComposerAttachment['kind'], number>> = {
   har: 18_600,
   'terraform-spec': 6_400,
@@ -220,23 +220,20 @@ export function computeSessionContext(
   const enabledMcps = session?.enabledMcpServers ?? [];
   let toolSchemaSum = 0;
   const activeToolNames: string[] = [];
-  for (const t of SELECTABLE_TOOLS) {
+  for (const t of BUILTIN_TOOLS) {
     const enabled =
       t.id === 'pingone'
         ? allowedTools.includes('pingone') && enabledMcps.includes('mcp-pong-gate')
         : allowedTools.includes(t.id);
     if (enabled) {
-      toolSchemaSum += TOOL_SCHEMA_TOKENS[t.id] ?? 4_200;
+      toolSchemaSum += getToolSchemaTokens(t.id);
       activeToolNames.push(t.label);
     }
   }
-  const customMcps = setup.mcpServers.filter(
-    (m) =>
-      m.id !== 'mcp-pong-gate' &&
-      m.id !== 'mcp-pingone' &&
-      (enabledMcps.includes(m.id) || enabledMcps.includes(m.name)),
-  );
-  const customMcpTokens = customMcps.length * 6_400;
+  const customMcps = session
+    ? getCustomMcpServers(orgConfig).filter((m) => isMcpServerEnabledOnSession(session, m))
+    : [];
+  const customMcpTokens = customMcps.reduce((sum, m) => sum + getCustomMcpSchemaTokens(m), 0);
   const schemaTokens = Math.max(2_400, toolSchemaSum + customMcpTokens);
 
   // Thread tokens strictly reflect this session's messages, its cards, and current attachments
@@ -298,8 +295,8 @@ export function computeSessionContext(
       label: 'Gate Schemas',
       tokens: schemaTokens,
       color: '#22c55e',
-      detail: activeToolNames.length > 0
-        ? `${activeToolNames.join(', ')}${customMcps.length > 0 ? ` + ${customMcps.length} MCP` : ''}`
+      detail: activeToolNames.length > 0 || customMcps.length > 0
+        ? [...activeToolNames, ...customMcps.map((m) => m.name)].join(', ')
         : 'No tools enabled',
     },
     {
@@ -462,6 +459,26 @@ export function buildSessionCheckSpecs(
     });
   }
 
+  if (session) {
+    const activeCustom = getCustomMcpServers(orgConfig)
+      .filter((m) => isMcpServerEnabledOnSession(session, m))
+      .slice(0, 2);
+    activeCustom.forEach((m, idx) => {
+      const slug = normalizeMcpSlug(m.name) || 'connector';
+      tracks.push({
+        id: `mcp-${slug}`,
+        name: `${slug}.mcp`,
+        count: scaleCount(11),
+        startT: 0.38 + idx * 0.04,
+        endT: 0.88 + idx * 0.03,
+        durationSec: Number((1.5 * speedFactor).toFixed(1)),
+        failIndices: [],
+        repairedIndices: [],
+        acceptedRiskIndices: [],
+      });
+    });
+  }
+
   tracks.push({
     id: 'audit',
     name: 'audit-chain.sha256',
@@ -610,8 +627,9 @@ export function buildDynamicPolicyDiff(
 }
 
 export interface PlannedAgentIntent {
-  readonly kind: 'out-of-scope' | 'tool-disabled' | 'weaken-mfa' | 'tenant-plan' | 'terminal-check' | 'browser-check' | 'slack-check' | 'general';
+  readonly kind: 'out-of-scope' | 'tool-disabled' | 'weaken-mfa' | 'tenant-plan' | 'terminal-check' | 'browser-check' | 'slack-check' | 'mcp-check' | 'general';
   readonly requiredTool?: string;
+  readonly requiredMcpId?: string;
   readonly phases: readonly { readonly phase: ActiveAgentRun['phase']; readonly label: string }[];
   readonly targetEnv?: string;
   readonly proposedChanges?: readonly PlannedChange[];
@@ -751,6 +769,34 @@ export function planAgentTurn(
       phases: [{ phase: 'connecting', label: `Checking Slack binding ${session.slackHandle}…` }],
       summaryText: `Slack handle ${session.slackHandle} is ${slackBinding?.enabled ? 'enabled' : 'disabled'} (${chList}); every Slack-triggered tenant write remains enforced by PingOne Gate.`,
     };
+  }
+
+  // 5b. Registered custom MCP connectors (GitHub, Linear, PagerDuty, Jira, or user-added servers)
+  for (const server of getCustomMcpServers(orgConfig)) {
+    const token = server.name.trim().toLowerCase();
+    if (!token || token.length < 2) continue;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
+      if (!isMcpServerEnabledOnSession(session, server)) {
+        return {
+          kind: 'tool-disabled',
+          requiredTool: server.name,
+          requiredMcpId: server.id,
+          phases: [{ phase: 'searching', label: 'Checking connector allowlist…' }],
+          summaryText: `Connector "${server.name}" is off for this agent. Enable it in Tools or Settings → Connectors.`,
+        };
+      }
+      return {
+        kind: 'mcp-check',
+        requiredTool: server.name,
+        requiredMcpId: server.id,
+        phases: [
+          { phase: 'connecting', label: `Connecting to ${server.name}…` },
+          { phase: 'searching', label: `Querying ${server.name} (${server.transport})…` },
+        ],
+        summaryText: `Queried ${server.name} connector (${server.transport}: ${server.endpointOrCommand}) under ${tag}; ${server.gatedByPingOne ? 'writes enforced by PingOne Gate.' : 'direct read completed.'}`,
+      };
+    }
   }
 
   // 6. Tenant / policy / plan / build / revision request

@@ -289,6 +289,25 @@ export class CockpitStore {
     this.patchSession(sessionId, { allowedTools });
   }
 
+  setSessionAllowedTools(sessionId: string, allowedTools: readonly string[]): void {
+    this.patchSession(sessionId, { allowedTools: Array.from(new Set(allowedTools)) });
+  }
+
+  updateSessionEnvironment(sessionId: string, environment: string): void {
+    const clean = environment.trim();
+    if (!clean) return;
+    this.patchSession(sessionId, { environment: clean });
+  }
+
+  pruneRemovedMcpServer(serverId: string, serverName?: string): void {
+    const targets = new Set([serverId, ...(serverName ? [serverName] : [])]);
+    const nextSessions = this.state.sessions.map((s) => {
+      const next = s.enabledMcpServers.filter((id) => !targets.has(id));
+      return next.length === s.enabledMcpServers.length ? s : { ...s, enabledMcpServers: next };
+    });
+    this.setState({ sessions: nextSessions });
+  }
+
   setSessionHalftoneBackground(sessionId: string, index: number): void {
     const backgroundIndex = getHalftoneByIndex(index).index;
     this.patchSession(sessionId, { backgroundIndex }, {

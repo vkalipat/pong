@@ -11,8 +11,10 @@ import type {
   CrewTemplateId,
   DecisionCard,
   HalftoneBackground,
+  ImportedMcpServer,
   SlackAgentBinding,
   SlackMentionEvent,
+  SlackWorkspaceConfig,
   StepUpCard,
   ThinkingEffort,
   TrailEntry,
@@ -57,6 +59,7 @@ import {
   type ActiveAgentRun,
   type LiveCheckTrack,
 } from './runtimeEngine';
+import { BUILTIN_TOOLS, canEnableMcpOnSession, isMcpServerEnabledOnSession } from './toolRegistry';
 
 export interface CallTrack {
   readonly id: string;
@@ -120,6 +123,27 @@ export interface CreateAgentFormInput {
   readonly environment?: string;
   readonly slackChannels?: readonly string[];
   readonly allowedTools?: readonly string[];
+  readonly enabledMcpServers?: readonly string[];
+}
+
+export interface OnboardingPayload {
+  readonly userDisplayName: string;
+  readonly userEmail: string;
+  readonly pingOneHomeEnv: string;
+  readonly pingOneSandboxEnv: string;
+  readonly pingOneSsoEnabled: boolean;
+  readonly route: AnthropicOrgConfig['route'];
+  readonly orgId?: string;
+  readonly workspaceId?: string;
+  readonly workspaceName?: string;
+  readonly bedrockRegion?: string;
+  readonly bedrockRoleArn?: string;
+  readonly vertexProjectId?: string;
+  readonly vertexRegion?: string;
+  readonly defaultModel: ClaudeModelId;
+  readonly starterTools: readonly string[];
+  readonly addedMcpServers: readonly ImportedMcpServer[];
+  readonly defaultSlackChannel?: string;
 }
 
 function defaultContextSlices(): ContextSlice[] {
@@ -376,6 +400,7 @@ export class CockpitController {
       environment: input.environment,
       slackChannels: input.slackChannels,
       allowedTools: input.allowedTools,
+      enabledMcpServers: input.enabledMcpServers,
     });
     this.setTelemetry({
       tracks: [
@@ -1024,7 +1049,12 @@ export class CockpitController {
               ? 'Refused: Browser tool was disabled before execution completed.'
               : plan.kind === 'slack-check' && !liveAllowed.has('slack')
                 ? 'Refused: Slack tool was disabled before execution completed.'
-                : null;
+                : plan.kind === 'mcp-check' &&
+                    plan.requiredMcpId &&
+                    !session.enabledMcpServers.includes(plan.requiredMcpId) &&
+                    !(plan.requiredTool && session.enabledMcpServers.includes(plan.requiredTool))
+                  ? `Refused: Connector "${plan.requiredTool ?? plan.requiredMcpId}" was disabled before execution completed.`
+                  : null;
 
     if (toolRevokedReason) {
       this.store.appendMessage(session.id, {
@@ -1193,7 +1223,12 @@ export class CockpitController {
     });
     this.syncSessionStatusAfterCardResolution(session.id, 'idle');
     this.setActiveRun(session.id, null);
-    if (plan.kind === 'terminal-check' || plan.kind === 'browser-check' || plan.kind === 'slack-check') {
+    if (
+      plan.kind === 'terminal-check' ||
+      plan.kind === 'browser-check' ||
+      plan.kind === 'slack-check' ||
+      plan.kind === 'mcp-check'
+    ) {
       const verification = await this.enqueueTrailAppend([
         {
           id: `trail-tool-${plan.kind}-${session.id}-${now}-${gen}`,
@@ -1202,7 +1237,7 @@ export class CockpitController {
           crewName: session.crewName,
           owner: state.orgConfig.userEmail,
           tool: plan.requiredTool?.toLowerCase() ?? 'tool',
-          summary: `${plan.kind === 'slack-check' ? '' : '[sim] '}${plan.summaryText.slice(0, 114)}`,
+          summary: `${plan.kind === 'slack-check' || plan.kind === 'mcp-check' ? '' : '[sim] '}${plan.summaryText.slice(0, 114)}`,
           decision: 'allowed-read',
         },
       ]);
@@ -1255,6 +1290,159 @@ export class CockpitController {
 
   updateOrgConfig(patch: Partial<AnthropicOrgConfig>): void {
     this.store.updateOrgConfig(patch);
+  }
+
+  updateSlackWorkspace(patch: Partial<SlackWorkspaceConfig>): void {
+    this.store.updateSlackWorkspace(patch);
+  }
+
+  addMcpServer(
+    server: ImportedMcpServer,
+    sessionId?: string,
+  ): { readonly added: boolean; readonly activated: boolean; readonly gatedBlocked?: boolean } {
+    const state = this.store.getState();
+    const setup = state.orgConfig.importedSetup;
+    if (setup.mcpServers.some((m) => m.id === server.id)) {
+      return { added: false, activated: false };
+    }
+    this.store.updateOrgConfig({
+      importedSetup: { ...setup, mcpServers: [...setup.mcpServers, server] },
+    });
+    const target = sessionId
+      ? this.store.getState().sessions.find((s) => s.id === sessionId)
+      : getActiveSession(this.store.getState());
+    if (!server.enabled || !target) return { added: true, activated: false };
+    if (!canEnableMcpOnSession(target, server)) {
+      return { added: true, activated: false, gatedBlocked: true };
+    }
+    if (!isMcpServerEnabledOnSession(target, server)) {
+      this.store.toggleSessionMcpServer(target.id, server.id);
+    }
+    return { added: true, activated: true };
+  }
+
+  removeMcpServer(serverId: string): boolean {
+    if (serverId === 'mcp-pong-gate') return false;
+    const setup = this.store.getState().orgConfig.importedSetup;
+    const found = setup.mcpServers.find((m) => m.id === serverId);
+    if (!found) return false;
+    this.store.updateOrgConfig({
+      importedSetup: {
+        ...setup,
+        mcpServers: setup.mcpServers.filter((m) => m.id !== serverId),
+      },
+    });
+    this.store.pruneRemovedMcpServer(found.id, found.name);
+    return true;
+  }
+
+  setOrgMcpServerState(
+    serverId: string,
+    patch: { readonly enabled?: boolean; readonly gatedByPingOne?: boolean; readonly endpointOrCommand?: string },
+  ): { readonly blockedByGate?: boolean } {
+    const setup = this.store.getState().orgConfig.importedSetup;
+    const current = setup.mcpServers.find((m) => m.id === serverId);
+    if (!current) return {};
+    const updated: ImportedMcpServer = {
+      ...current,
+      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+      ...(patch.gatedByPingOne !== undefined && serverId !== 'mcp-pong-gate'
+        ? { gatedByPingOne: patch.gatedByPingOne }
+        : {}),
+      ...(patch.endpointOrCommand !== undefined ? { endpointOrCommand: patch.endpointOrCommand } : {}),
+    };
+    this.store.updateOrgConfig({
+      importedSetup: {
+        ...setup,
+        mcpServers: setup.mcpServers.map((m) => (m.id === serverId ? updated : m)),
+      },
+    });
+    const active = getActiveSession(this.store.getState());
+    if (!active || patch.enabled === undefined) return {};
+    const isOn = isMcpServerEnabledOnSession(active, updated);
+    if (patch.enabled && !isOn) {
+      if (!canEnableMcpOnSession(active, updated)) {
+        return { blockedByGate: true };
+      }
+      this.store.toggleSessionMcpServer(active.id, updated.id);
+    } else if (!patch.enabled && isOn) {
+      for (const key of new Set([updated.id, updated.name])) {
+        if (active.enabledMcpServers.includes(key)) {
+          this.store.toggleSessionMcpServer(active.id, key);
+        }
+      }
+    }
+    return {};
+  }
+
+  completeOnboarding(input: OnboardingPayload): void {
+    const state = this.store.getState();
+    const existing = state.orgConfig.importedSetup;
+    const existingIds = new Set(existing.mcpServers.map((m) => m.id));
+    const mergedServers = [
+      ...existing.mcpServers,
+      ...input.addedMcpServers.filter((s) => !existingIds.has(s.id)),
+    ];
+
+    this.store.updateOrgConfig({
+      connected: true,
+      userDisplayName: input.userDisplayName.trim() || state.orgConfig.userDisplayName,
+      userEmail: input.userEmail.trim() || state.orgConfig.userEmail,
+      pingOneHomeEnv: input.pingOneHomeEnv.trim() || state.orgConfig.pingOneHomeEnv,
+      pingOneSandboxEnv: input.pingOneSandboxEnv.trim() || state.orgConfig.pingOneSandboxEnv,
+      pingOneSsoEnabled: input.pingOneSsoEnabled,
+      route: input.route,
+      ...(input.orgId !== undefined ? { orgId: input.orgId.trim() } : {}),
+      ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId.trim() } : {}),
+      ...(input.workspaceName !== undefined ? { workspaceName: input.workspaceName.trim() } : {}),
+      ...(input.bedrockRegion !== undefined ? { bedrockRegion: input.bedrockRegion.trim() } : {}),
+      ...(input.bedrockRoleArn !== undefined ? { bedrockRoleArn: input.bedrockRoleArn.trim() } : {}),
+      ...(input.vertexProjectId !== undefined ? { vertexProjectId: input.vertexProjectId.trim() } : {}),
+      ...(input.vertexRegion !== undefined ? { vertexRegion: input.vertexRegion.trim() } : {}),
+      defaultModel: input.defaultModel,
+      importedSetup: { ...existing, mcpServers: mergedServers },
+    });
+
+    const cleanChannel = input.defaultSlackChannel?.trim();
+    const normalizedChannel = cleanChannel
+      ? cleanChannel.startsWith('#')
+        ? cleanChannel
+        : `#${cleanChannel}`
+      : undefined;
+    if (normalizedChannel) {
+      const nextDefaults = Array.from(new Set([normalizedChannel, ...state.slackWorkspace.defaultChannels]));
+      this.store.updateSlackWorkspace({ connected: true, defaultChannels: nextDefaults });
+    }
+
+    const active = getActiveSession(this.store.getState());
+    if (active) {
+      this.store.updateSessionModel(active.id, input.defaultModel);
+      if (input.pingOneSandboxEnv.trim()) {
+        this.store.updateSessionEnvironment(active.id, input.pingOneSandboxEnv.trim());
+      }
+      const builtinIds = new Set(BUILTIN_TOOLS.map((t) => t.id));
+      const preservedInternalTools = active.allowedTools.filter((t) => !builtinIds.has(t));
+      this.store.setSessionAllowedTools(active.id, [...preservedInternalTools, ...input.starterTools]);
+      const wantPingOne = input.starterTools.includes('pingone');
+      const hasGate = active.enabledMcpServers.includes('mcp-pong-gate');
+      if (wantPingOne !== hasGate) {
+        this.store.toggleSessionMcpServer(active.id, 'mcp-pong-gate');
+      }
+      for (const s of input.addedMcpServers) {
+        if (!s.enabled) continue;
+        const fresh = this.store.getState().sessions.find((x) => x.id === active.id);
+        if (fresh && canEnableMcpOnSession(fresh, s) && !isMcpServerEnabledOnSession(fresh, s)) {
+          this.store.toggleSessionMcpServer(active.id, s.id);
+        }
+      }
+      if (normalizedChannel) {
+        const binding = getSessionSlackBinding(this.store.getState(), active.id);
+        if (binding && !binding.channels.includes(normalizedChannel)) {
+          this.store.updateSlackBinding(active.id, { channels: [normalizedChannel, ...binding.channels] });
+        }
+      }
+    }
+    this.setTelemetry({ lastNotice: 'Workspace configured.' });
   }
 
   updateSlackBinding(agentId: string, patch: SlackBindingPatch): void {

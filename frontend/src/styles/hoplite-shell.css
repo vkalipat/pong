@@ -315,11 +315,8 @@ input, select, textarea {
 .hl-brand:hover { opacity: 0.84; }
 
 .hl-brand-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-sm);
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid var(--line-1);
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   flex-shrink: 0;

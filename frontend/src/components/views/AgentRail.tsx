@@ -7,6 +7,7 @@ import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import type { SettingsTabId } from '../modals';
+import { PongLogo } from '../PongLogo';
 import { isCardActionablyPending, maxPendingStepUpExpiry, useLiveClock } from './AgentChatView';
 import { SlackIcon } from './WorkspaceHeader';
 import '../../styles/extensions.css';
@@ -130,9 +131,7 @@ export function AgentRail({
       <div className="hl-sidebar-top">
         <button className="hl-brand" type="button" onClick={() => onOpenSettings('pingone')} title="Pong Settings">
           <span className="hl-brand-mark" aria-hidden="true">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
-              <path d="M8.5 18V6h5a3.5 3.5 0 0 1 0 7h-5" stroke="#fafafa" strokeWidth="2.4" strokeLinecap="square" />
-            </svg>
+            <PongLogo size={26} badge />
           </span>
           <span className="hl-brand-name">pong</span>
         </button>

@@ -1,12 +1,23 @@
 // Unified Pong Settings dialog matching the frosted floating-panel design system:
-// PingOne Gate & Environments, Model Route, Custom MCP Servers, and Slack Routing.
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+// PingOne Gate, Model Route, MCP Connectors, and Slack Routing with live connection tests.
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { parseImportedMcpJson, validateOrgConfig } from '../../lib/orgConfig';
 import { generateSlackAppManifest } from '../../lib/slackIntegration';
-import type { AnthropicOrgConfig, AnthropicRouteKind, SlackAgentBinding } from '../../types/cockpit';
+import {
+  createCustomMcpServer,
+  createMcpServerFromPreset,
+  isCoreMcpServer,
+  MCP_CONNECTOR_PRESETS,
+  testMcpConnector,
+  testModelRouteConnector,
+  testPingOneConnector,
+  testSlackConnector,
+  type ConnectorTestResult,
+} from '../../lib/toolRegistry';
+import type { AnthropicOrgConfig, AnthropicRouteKind, SlackAgentBinding, SlackWorkspaceConfig } from '../../types/cockpit';
 import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
@@ -15,6 +26,8 @@ export type SettingsTabId = 'pingone' | 'route' | 'mcp' | 'slack';
 export interface ModalFrameProps {
   readonly title: string;
   readonly subtitle?: string;
+  readonly icon?: ReactNode;
+  readonly headerActions?: ReactNode;
   readonly wide?: boolean;
   readonly flush?: boolean;
   readonly onClose: () => void;
@@ -22,7 +35,7 @@ export interface ModalFrameProps {
 }
 
 /** Frosted glass dialog with Tab focus trapping, Escape dismissal, and opener focus restoration. */
-export function ModalFrame({ title, subtitle, wide, flush, onClose, children }: ModalFrameProps) {
+export function ModalFrame({ title, subtitle, icon, headerActions, wide, flush, onClose, children }: ModalFrameProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -85,16 +98,22 @@ export function ModalFrame({ title, subtitle, wide, flush, onClose, children }: 
         tabIndex={-1}
       >
         <div className="modal-header">
-          <div className="modal-header-titles">
-            <h2 className="modal-title" id={titleId}>{title}</h2>
-            {subtitle && <span className="modal-subtitle">{subtitle}</span>}
+          <div className="modal-header-id">
+            {icon && <span className="modal-header-icon">{icon}</span>}
+            <div className="modal-header-titles">
+              <h2 className="modal-title" id={titleId}>{title}</h2>
+              {subtitle && <span className="modal-subtitle">{subtitle}</span>}
+            </div>
           </div>
-          <button className="round-btn" type="button" aria-label="Close" onClick={onClose}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
+          <div className="modal-header-right">
+            {headerActions}
+            <button className="round-btn" type="button" aria-label="Close" onClick={onClose}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div className={flush ? 'modal-body is-flush' : 'modal-body'}>{children}</div>
       </div>
@@ -125,15 +144,25 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 
 const SETTINGS_TABS: readonly { readonly id: SettingsTabId; readonly label: string }[] = [
   { id: 'pingone', label: 'PingOne' },
-  { id: 'route', label: 'Model Route' },
-  { id: 'mcp', label: 'MCP Servers' },
+  { id: 'route', label: 'Route' },
+  { id: 'mcp', label: 'Connectors' },
   { id: 'slack', label: 'Slack' },
 ];
 
 const ROUTES: readonly { readonly value: AnthropicRouteKind; readonly label: string }[] = [
-  { value: 'anthropic-org', label: 'Anthropic Org API' },
+  { value: 'anthropic-org', label: 'Anthropic API' },
   { value: 'bedrock', label: 'Amazon Bedrock' },
-  { value: 'vertex', label: 'Google Vertex AI' },
+  { value: 'vertex', label: 'Google Vertex' },
+];
+
+const TRANSPORTS: readonly { readonly value: 'http' | 'stdio'; readonly label: string }[] = [
+  { value: 'http', label: 'HTTP' },
+  { value: 'stdio', label: 'Stdio' },
+];
+
+const SLACK_MODES: readonly { readonly value: SlackWorkspaceConfig['transportMode']; readonly label: string }[] = [
+  { value: 'socket-mode', label: 'Socket Mode' },
+  { value: 'events-api', label: 'Events API' },
 ];
 
 type TextField =
@@ -149,13 +178,13 @@ type TextField =
 
 const ROUTE_INPUTS: Readonly<Record<AnthropicRouteKind, readonly { field: TextField; label: string }[]>> = {
   'anthropic-org': [
-    { field: 'orgId', label: 'Organization ID' },
+    { field: 'orgId', label: 'Org ID' },
     { field: 'workspaceId', label: 'Workspace ID' },
-    { field: 'workspaceName', label: 'Workspace name' },
+    { field: 'workspaceName', label: 'Workspace' },
   ],
   bedrock: [
     { field: 'bedrockRegion', label: 'Region' },
-    { field: 'bedrockRoleArn', label: 'Invoke role ARN' },
+    { field: 'bedrockRoleArn', label: 'Role ARN' },
   ],
   vertex: [
     { field: 'vertexProjectId', label: 'Project ID' },
@@ -196,9 +225,10 @@ function ChannelsInput({ binding, onCommit }: { binding: SlackAgentBinding; onCo
 export interface SettingsModalProps {
   readonly initialTab?: SettingsTabId;
   readonly onClose: () => void;
+  readonly onOpenOnboarding?: () => void;
 }
 
-export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModalProps) {
+export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboarding }: SettingsModalProps) {
   const { controller, vm } = useCockpit();
   const { orgConfig: org, slackBindings, slackMentions, slackWorkspace, sessions } = vm.state;
   const setup = org.importedSetup;
@@ -207,8 +237,23 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
   const uid = useId();
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [rawJson, setRawJson] = useState('');
+  const [showImport, setShowImport] = useState(false);
   const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [showManifest, setShowManifest] = useState(false);
+
+  // Add-connector quick form state
+  const [newName, setNewName] = useState('');
+  const [newTransport, setNewTransport] = useState<'http' | 'stdio'>('http');
+  const [newEndpoint, setNewEndpoint] = useState('');
+  const [newGated, setNewGated] = useState(true);
+  const [connectorNotice, setConnectorNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Live connector probe states
+  const [pingTest, setPingTest] = useState<ConnectorTestResult | null>(null);
+  const [pingTesting, setPingTesting] = useState(false);
+  const [routeTest, setRouteTest] = useState<ConnectorTestResult | null>(null);
+  const [slackTest, setSlackTest] = useState<ConnectorTestResult | null>(null);
+  const [mcpTests, setMcpTests] = useState<Record<string, ConnectorTestResult | 'testing'>>({});
 
   // Moving liquid highlight in left settings nav
   const navRef = useRef<HTMLDivElement>(null);
@@ -228,11 +273,14 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
     navBtnRefs.current[nextIdx]?.focus();
   };
 
-  const gateStatus = !setup.preToolUseGateHook
-    ? { tone: 'err', label: 'Unprotected' }
-    : setup.hookOnFailure !== 'block'
-      ? { tone: 'warn', label: 'Fail-open' }
-      : { tone: 'ok', label: 'Enforced' };
+  const gateStatus = pingTest
+    ? { tone: pingTest.status, label: pingTest.label }
+    : !setup.preToolUseGateHook
+      ? { tone: 'err', label: 'Unprotected' }
+      : setup.hookOnFailure !== 'block'
+        ? { tone: 'warn', label: 'Fail-open' }
+        : { tone: 'ok', label: 'Enforced' };
+
   useEffect(() => {
     const wrap = navRef.current;
     const measure = () => {
@@ -254,11 +302,12 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
   const selectedBinding = slackBindings.find((b) => b.handle === handle);
   const channelOptions = selectedBinding?.channels.length ? selectedBinding.channels : slackWorkspace.defaultChannels;
   const [channel, setChannel] = useState(channelOptions[0] ?? '#pong-demo');
-  const [sender, setSender] = useState(org.userDisplayName || 'Demo Owner');
+  const [sender, setSender] = useState(org.userDisplayName || 'Owner');
   const [text, setText] = useState('Build the retail bank demo tenant in bank-demo');
 
   const manifest = generateSlackAppManifest(slackWorkspace, slackBindings);
   const recentMentions = [...slackMentions].reverse().slice(0, 4);
+  const gateServer = setup.mcpServers.find((m) => m.id === 'mcp-pong-gate');
 
   const patch = (p: Partial<AnthropicOrgConfig>) => controller.updateOrgConfig(p);
 
@@ -274,21 +323,81 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
     setChannel(opts[0] ?? '#pong-demo');
   };
 
+  const runPingTest = async () => {
+    setPingTesting(true);
+    try {
+      setPingTest(await testPingOneConnector(org));
+    } finally {
+      setPingTesting(false);
+    }
+  };
+
+  const runMcpTest = async (serverId: string) => {
+    const server = setup.mcpServers.find((m) => m.id === serverId);
+    if (!server) return;
+    setMcpTests((prev) => ({ ...prev, [serverId]: 'testing' }));
+    const res = await testMcpConnector(server);
+    setMcpTests((prev) => ({ ...prev, [serverId]: res }));
+  };
+
+  const addPreset = (presetId: string) => {
+    const server = createMcpServerFromPreset(presetId, { enabled: true });
+    if (!server) return;
+    const res = controller.addMcpServer(server);
+    if (!res.added) {
+      setConnectorNotice({ ok: false, text: `${server.name} is already added.` });
+      return;
+    }
+    setConnectorNotice({
+      ok: true,
+      text: res.activated
+        ? `Added ${server.name} and enabled on active agent.`
+        : `Added ${server.name}.`,
+    });
+  };
+
+  const addCustomConnector = (e: FormEvent) => {
+    e.preventDefault();
+    const built = createCustomMcpServer({
+      name: newName,
+      transport: newTransport,
+      endpointOrCommand: newEndpoint,
+      gatedByPingOne: newGated,
+      enabled: true,
+    });
+    if (!built.ok) {
+      setConnectorNotice({ ok: false, text: built.error });
+      return;
+    }
+    const res = controller.addMcpServer(built.server);
+    if (!res.added) {
+      setConnectorNotice({ ok: false, text: `"${built.server.name}" already exists.` });
+      return;
+    }
+    setNewName('');
+    setNewEndpoint('');
+    setConnectorNotice({
+      ok: true,
+      text: res.gatedBlocked
+        ? `Added ${built.server.name}. Enable Gate on this connector for gated agents.`
+        : `Added ${built.server.name}.`,
+    });
+  };
+
   const importServers = () => {
     const result = parseImportedMcpJson(rawJson);
-    const known = new Set(setup.mcpServers.map((m) => m.id));
-    const added = result.servers.filter((s) => !known.has(s.id));
-    if (added.length > 0) {
-      patch({ importedSetup: { ...setup, mcpServers: [...setup.mcpServers, ...added] } });
+    let addedCount = 0;
+    for (const s of result.servers) {
+      if (controller.addMcpServer(s).added) addedCount += 1;
     }
-    const skipped = result.servers.length - added.length;
+    const skipped = result.servers.length - addedCount;
     const parts = [
-      `Imported ${added.length} server${added.length === 1 ? '' : 's'}.`,
+      `Imported ${addedCount} connector${addedCount === 1 ? '' : 's'}.`,
       ...(skipped > 0 ? [`${skipped} already present.`] : []),
       ...result.errors,
     ];
-    setImportMsg({ ok: result.errors.length === 0 || added.length > 0, text: parts.join(' ') });
-    if (added.length > 0) setRawJson('');
+    setImportMsg({ ok: result.errors.length === 0 || addedCount > 0, text: parts.join(' ') });
+    if (addedCount > 0) setRawJson('');
   };
 
   const downloadManifest = () => {
@@ -306,13 +415,38 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
       <input
         className="set-input mono"
         value={org[f] ?? ''}
-        onChange={(e) => patch({ [f]: e.target.value } as Partial<AnthropicOrgConfig>)}
+        onChange={(e) => {
+          setRouteTest(null);
+          patch({ [f]: e.target.value } as Partial<AnthropicOrgConfig>);
+        }}
       />
     </label>
   );
 
+  const installedIds = new Set(setup.mcpServers.map((m) => m.id));
+  const availablePresets = MCP_CONNECTOR_PRESETS.filter((p) => !installedIds.has(p.id));
+
   return (
-    <ModalFrame title="Settings" wide flush onClose={onClose}>
+    <ModalFrame
+      title="Settings"
+      wide
+      flush
+      onClose={onClose}
+      headerActions={
+        onOpenOnboarding && (
+          <button
+            className="compact-btn"
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenOnboarding();
+            }}
+          >
+            Setup
+          </button>
+        )
+      }
+    >
       <div className="set-shell">
         <nav className="set-nav" aria-label="Settings sections">
           <Liquid
@@ -366,15 +500,20 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
           {tab === 'pingone' && (
             <div className="set-pane">
               <div className="set-pane-head">
-                <h3 className="set-pane-title">PingOne Gate</h3>
-                <span className={`set-status-dot ${gateStatus.tone}`}>
-                  {gateStatus.label}
-                </span>
+                <h3 className="set-pane-title">PingOne</h3>
+                <div className="set-head-actions">
+                  <span className={`set-status-dot ${gateStatus.tone}`}>
+                    {gateStatus.label}
+                  </span>
+                  <button className="compact-btn" type="button" disabled={pingTesting} onClick={() => void runPingTest()}>
+                    {pingTesting ? 'Testing…' : 'Test'}
+                  </button>
+                </div>
               </div>
 
               <div className="set-group">
                 <div className="set-row">
-                  <span className="set-row-label">PingOne SSO</span>
+                  <span className="set-row-label">SSO</span>
                   <button
                     type="button"
                     role="switch"
@@ -386,9 +525,24 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                     <span className={org.pingOneSsoEnabled ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
                   </button>
                 </div>
-                {textRow('pingOneHomeEnv', 'Home environment')}
-                {textRow('pingOneSandboxEnv', 'Sandbox environment')}
+                {textRow('pingOneHomeEnv', 'Home env')}
+                {textRow('pingOneSandboxEnv', 'Sandbox env')}
+                {gateServer && (
+                  <label className="set-row">
+                    <span className="set-row-label">Gate URL</span>
+                    <input
+                      className="set-input mono"
+                      value={gateServer.endpointOrCommand}
+                      onChange={(e) => {
+                        setPingTest(null);
+                        controller.setOrgMcpServerState('mcp-pong-gate', { endpointOrCommand: e.target.value });
+                      }}
+                    />
+                  </label>
+                )}
               </div>
+
+              {pingTest && <div className={`set-note ${pingTest.status}`}>{pingTest.detail}</div>}
 
               <div className="set-group">
                 <div className="set-row">
@@ -400,7 +554,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                   <span className="set-row-val mono">{setup.settingSourcesPolicy === 'isolated-empty' ? 'isolated []' : 'org allowlist'}</span>
                 </div>
                 <div className="set-row">
-                  <span className="set-row-label">Worker environment</span>
+                  <span className="set-row-label">Worker env</span>
                   <span className="set-row-val mono">{setup.scrubbedWorkerEnv ? 'scrubbed' : 'unscrubbed'}</span>
                 </div>
               </div>
@@ -410,10 +564,19 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
           {tab === 'route' && (
             <div className="set-pane">
               <div className="set-pane-head">
-                <h3 className="set-pane-title">Model Route</h3>
-                <span className={`set-status-dot${check.valid ? ' ok' : ' err'}`}>
-                  {check.valid ? 'Configured' : 'Incomplete'}
-                </span>
+                <h3 className="set-pane-title">Route</h3>
+                <div className="set-head-actions">
+                  <span className={`set-status-dot ${routeTest ? routeTest.status : check.valid ? 'ok' : 'err'}`}>
+                    {routeTest ? routeTest.label : check.valid ? 'Ready' : 'Incomplete'}
+                  </span>
+                  <button
+                    className="compact-btn"
+                    type="button"
+                    onClick={() => setRouteTest(testModelRouteConnector(org))}
+                  >
+                    Test
+                  </button>
+                </div>
               </div>
 
               <div className="set-group">
@@ -425,12 +588,17 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                       className="set-input"
                       value={org.route}
                       options={ROUTES}
-                      onChange={(next) => patch({ route: next })}
+                      onChange={(next) => {
+                        setRouteTest(null);
+                        patch({ route: next });
+                      }}
                     />
                   </div>
                 </div>
                 {ROUTE_INPUTS[org.route].map((i) => textRow(i.field, i.label))}
               </div>
+
+              {routeTest && <div className={`set-note ${routeTest.status}`}>{routeTest.detail}</div>}
 
               {(!check.valid || check.warnings.length > 0) && (
                 <div className="set-notes">
@@ -448,54 +616,201 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
           {tab === 'mcp' && (
             <div className="set-pane">
               <div className="set-pane-head">
-                <h3 className="set-pane-title">MCP Servers</h3>
-                <span className="set-count mono">{setup.mcpServers.length}</span>
+                <h3 className="set-pane-title">Connectors</h3>
+                <div className="set-head-actions">
+                  <span className="set-count mono">{setup.mcpServers.filter((m) => m.enabled).length}/{setup.mcpServers.length}</span>
+                  <button
+                    className="compact-btn"
+                    type="button"
+                    onClick={() => setShowImport((v) => !v)}
+                  >
+                    {showImport ? 'Hide JSON' : 'Import JSON'}
+                  </button>
+                </div>
               </div>
 
               <div className="set-group">
-                {setup.mcpServers.map((m) => (
-                  <div key={m.id} className="set-row">
-                    <div className="set-mcp-id">
-                      <span className="set-mcp-name mono">{m.name}</span>
-                      <span className="set-mcp-end mono">{m.endpointOrCommand}</span>
+                {setup.mcpServers.map((m) => {
+                  const probe = mcpTests[m.id];
+                  const core = isCoreMcpServer(m.id);
+                  return (
+                    <div key={m.id} className="set-conn-row">
+                      <div className="set-mcp-id">
+                        <div className="set-conn-title">
+                          <span className="set-mcp-name mono">{m.name}</span>
+                          <span className="set-tag mono">{m.transport}</span>
+                          <button
+                            type="button"
+                            className={`set-gate-pill${m.gatedByPingOne ? ' on' : ''}`}
+                            disabled={m.id === 'mcp-pong-gate'}
+                            title={m.gatedByPingOne ? 'Enforced via PingOne Gate' : 'Direct (not allowed in gated mode)'}
+                            onClick={() => controller.setOrgMcpServerState(m.id, { gatedByPingOne: !m.gatedByPingOne })}
+                          >
+                            {m.gatedByPingOne ? 'Gate' : 'Direct'}
+                          </button>
+                        </div>
+                        <span className="set-mcp-end mono">{m.endpointOrCommand}</span>
+                        {probe && probe !== 'testing' && (
+                          <span className={`set-probe-note ${probe.status}`}>
+                            {probe.label} · {probe.detail}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="set-conn-actions">
+                        <button
+                          className="compact-btn"
+                          type="button"
+                          disabled={probe === 'testing'}
+                          onClick={() => void runMcpTest(m.id)}
+                        >
+                          {probe === 'testing' ? '…' : 'Test'}
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={m.enabled}
+                          aria-label={`Enable ${m.name}`}
+                          className="set-switch-hit"
+                          onClick={() => {
+                            const res = controller.setOrgMcpServerState(m.id, { enabled: !m.enabled });
+                            if (res.blockedByGate) {
+                              setConnectorNotice({
+                                ok: false,
+                                text: `Turn on Gate for ${m.name} to use it on gated agents.`,
+                              });
+                            }
+                          }}
+                        >
+                          <span className={m.enabled ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                        </button>
+                        {!core && (
+                          <button
+                            type="button"
+                            className="set-remove-btn"
+                            aria-label={`Remove ${m.name}`}
+                            title="Remove connector"
+                            onClick={() => {
+                              controller.removeMcpServer(m.id);
+                              setConnectorNotice({ ok: true, text: `Removed ${m.name}.` });
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className={`set-status-dot${m.enabled ? ' ok' : ''}`}>
-                      {m.enabled ? 'Active' : 'Off'}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              <div className="set-import-box">
-                <textarea
-                  className="set-textarea mono"
-                  rows={4}
-                  spellCheck={false}
-                  placeholder="Paste .mcp.json or mcpServers JSON"
-                  value={rawJson}
-                  onChange={(e) => setRawJson(e.target.value)}
-                />
-                <div className="set-import-bar">
-                  <button className="btn-primary" type="button" disabled={!rawJson.trim()} onClick={importServers}>
-                    Import servers
-                  </button>
-                  {importMsg && <span className={`set-note ${importMsg.ok ? 'ok' : 'err'}`}>{importMsg.text}</span>}
+              {availablePresets.length > 0 && (
+                <div className="set-presets">
+                  <span className="set-preset-label">Quick add</span>
+                  <div className="set-preset-chips">
+                    {availablePresets.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="inline-chip"
+                        title={`${p.summary} (${p.endpointOrCommand})`}
+                        onClick={() => addPreset(p.id)}
+                      >
+                        + {p.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              <form className="set-add-box" onSubmit={addCustomConnector}>
+                <div className="set-add-grid">
+                  <input
+                    className="set-input"
+                    placeholder="Name"
+                    aria-label="Connector name"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                  />
+                  <PixelSelect
+                    label="Transport"
+                    className="set-input"
+                    value={newTransport}
+                    options={TRANSPORTS}
+                    onChange={setNewTransport}
+                  />
+                  <input
+                    className="set-input mono"
+                    placeholder={newTransport === 'http' ? 'https://mcp.example.com/mcp' : 'npx -y @org/mcp-server'}
+                    aria-label={newTransport === 'http' ? 'Endpoint URL' : 'Stdio command'}
+                    value={newEndpoint}
+                    onChange={(e) => setNewEndpoint(e.target.value)}
+                  />
+                </div>
+                <div className="set-import-bar">
+                  <button
+                    type="button"
+                    className={`set-gate-pill${newGated ? ' on' : ''}`}
+                    aria-pressed={newGated}
+                    onClick={() => setNewGated((g) => !g)}
+                  >
+                    {newGated ? 'Gate enforced' : 'Direct'}
+                  </button>
+                  <button
+                    className="btn-primary set-add-submit"
+                    type="submit"
+                    disabled={!newName.trim() || !newEndpoint.trim()}
+                  >
+                    Add
+                  </button>
+                  {connectorNotice && (
+                    <span className={`set-note ${connectorNotice.ok ? 'ok' : 'err'}`}>{connectorNotice.text}</span>
+                  )}
+                </div>
+              </form>
+
+              {showImport && (
+                <div className="set-import-box">
+                  <textarea
+                    className="set-textarea mono"
+                    rows={4}
+                    spellCheck={false}
+                    placeholder="Paste .mcp.json or mcpServers JSON (env/headers stripped)"
+                    value={rawJson}
+                    onChange={(e) => setRawJson(e.target.value)}
+                  />
+                  <div className="set-import-bar">
+                    <button className="btn-primary" type="button" disabled={!rawJson.trim()} onClick={importServers}>
+                      Import
+                    </button>
+                    {importMsg && <span className={`set-note ${importMsg.ok ? 'ok' : 'err'}`}>{importMsg.text}</span>}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {tab === 'slack' && (
             <div className="set-pane">
               <div className="set-pane-head">
-                <h3 className="set-pane-title">Slack Routing</h3>
-                <button
-                  className="compact-btn"
-                  type="button"
-                  onClick={() => setShowManifest((s) => !s)}
-                >
-                  {showManifest ? 'Hide manifest' : 'App manifest'}
-                </button>
+                <h3 className="set-pane-title">Slack</h3>
+                <div className="set-head-actions">
+                  {slackTest && <span className={`set-status-dot ${slackTest.status}`}>{slackTest.label}</span>}
+                  <button
+                    className="compact-btn"
+                    type="button"
+                    onClick={() => setSlackTest(testSlackConnector(slackWorkspace, slackBindings))}
+                  >
+                    Test
+                  </button>
+                  <button
+                    className="compact-btn"
+                    type="button"
+                    onClick={() => setShowManifest((s) => !s)}
+                  >
+                    {showManifest ? 'Hide' : 'Manifest'}
+                  </button>
+                </div>
               </div>
 
               {showManifest ? (
@@ -510,6 +825,52 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                 </div>
               ) : (
                 <>
+                  <div className="set-group">
+                    <label className="set-row">
+                      <span className="set-row-label">Domain</span>
+                      <input
+                        className="set-input mono"
+                        value={slackWorkspace.workspaceDomain}
+                        placeholder="team.slack.com"
+                        onChange={(e) => {
+                          setSlackTest(null);
+                          controller.updateSlackWorkspace({ workspaceDomain: e.target.value });
+                        }}
+                      />
+                    </label>
+                    <div className="set-row">
+                      <span className="set-row-label">Transport</span>
+                      <div className="set-select-wrap">
+                        <PixelSelect
+                          label="Slack transport"
+                          className="set-input"
+                          value={slackWorkspace.transportMode}
+                          options={SLACK_MODES}
+                          onChange={(next) => {
+                            setSlackTest(null);
+                            controller.updateSlackWorkspace({ transportMode: next });
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {slackWorkspace.transportMode === 'events-api' && (
+                      <label className="set-row">
+                        <span className="set-row-label">Events URL</span>
+                        <input
+                          className="set-input mono"
+                          value={slackWorkspace.eventsEndpointUrl}
+                          placeholder="https://pong.example.com/slack/events"
+                          onChange={(e) => {
+                            setSlackTest(null);
+                            controller.updateSlackWorkspace({ eventsEndpointUrl: e.target.value });
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {slackTest && <div className={`set-note ${slackTest.status}`}>{slackTest.detail}</div>}
+
                   <div className="set-group">
                     {slackBindings.map((b) => (
                       <div key={b.agentId} className="set-slack-row">
@@ -583,7 +944,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose }: SettingsModal
                           })
                         }
                       >
-                        Test mention
+                        Send
                       </button>
                     </div>
                     {recentMentions.length > 0 && (

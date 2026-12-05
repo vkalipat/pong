@@ -141,16 +141,4 @@ export function sessionDisplayTitle(session: AgentSession, bg: HalftoneBackgroun
   return session.displayTitle?.trim() || bg.title;
 }
 
-export interface SelectableTool {
-  readonly id: string;
-  readonly label: string;
-  readonly gated?: boolean;
-}
-
-/** Focused user-selectable tools for each agent. */
-export const SELECTABLE_TOOLS: readonly SelectableTool[] = [
-  { id: 'pingone', label: 'PingOne', gated: true },
-  { id: 'terminal', label: 'Terminal' },
-  { id: 'browser', label: 'Browser' },
-  { id: 'slack', label: 'Slack' },
-];
+export { SELECTABLE_TOOLS, type BuiltinToolSpec as SelectableTool } from './toolRegistry';

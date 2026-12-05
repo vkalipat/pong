@@ -30,7 +30,10 @@ import {
 } from './components/views';
 import {
   LaunchAgentModal,
+  markOnboardingComplete,
+  OnboardingModal,
   SettingsModal,
+  shouldAutoOpenOnboarding,
   type SettingsTabId,
 } from './components/modals';
 import {
@@ -66,9 +69,12 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function PongCockpitShell() {
-  const { controller } = useCockpit();
+  const { controller, vm } = useCockpit();
   const [surfaceMode, setSurfaceMode] = useState<SurfaceMode>('agent');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(() =>
+    shouldAutoOpenOnboarding(getSafeLocalStorage(), typeof window !== 'undefined' ? window.location.search : ''),
+  );
   const [launchOpen, setLaunchOpen] = useState(false);
   const [cmdTOpen, setCmdTOpen] = useState(false);
   const [filter, setFilter] = useState<TelemetryFilter>('all');
@@ -183,7 +189,13 @@ function PongCockpitShell() {
     [activeTabId],
   );
 
-  const anyModalOpen = settingsTab !== null || launchOpen;
+  const showOnboarding = onboardingOpen && vm.state.sessions.length > 0;
+  const anyModalOpen = settingsTab !== null || launchOpen || showOnboarding;
+
+  const dismissOnboarding = useCallback(() => {
+    markOnboardingComplete(getSafeLocalStorage());
+    setOnboardingOpen(false);
+  }, []);
 
   // Global shortcuts: Command+T (or Alt+T fallback) opens pane launcher; C opens Launch Agent.
   useEffect(() => {
@@ -351,7 +363,10 @@ function PongCockpitShell() {
           </div>
           <div className="hl-chat-composer" hidden={activeTab.kind !== 'agent'}>
             <AgentStatusTicker />
-            <CommandComposer onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)} />
+            <CommandComposer
+              modalOpen={anyModalOpen || cmdTOpen}
+              onOpenSettings={(tab = 'pingone') => setSettingsTab(tab)}
+            />
           </div>
         </div>
       </main>
@@ -439,7 +454,14 @@ function PongCockpitShell() {
       )}
 
       {cmdTOpen && <WorkspaceCommandLauncher onPick={openOrFocusTab} onClose={() => setCmdTOpen(false)} />}
-      {settingsTab !== null && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
+      {settingsTab !== null && (
+        <SettingsModal
+          initialTab={settingsTab}
+          onClose={() => setSettingsTab(null)}
+          onOpenOnboarding={() => setOnboardingOpen(true)}
+        />
+      )}
+      {showOnboarding && <OnboardingModal onComplete={dismissOnboarding} onSkip={dismissOnboarding} />}
       {launchOpen && (
         <LaunchAgentModal
           onClose={() => setLaunchOpen(false)}
