@@ -269,6 +269,11 @@ export function ToolApprovalCard({
         <div className="approval-detail-box">
           <div className="approval-summary strong">{card.summary}</div>
           {card.command && <pre className="msg-code-block mono">{card.command}</pre>}
+          {card.paths && card.paths.length > 0 && (
+            <div className="card-meta mono">
+              Targets: {card.paths.join(', ')}
+            </div>
+          )}
           {!card.command && card.inputPreview && <pre className="msg-code-block mono">{card.inputPreview}</pre>}
           <div className="card-meta mono">{card.cwd}</div>
         </div>
@@ -313,16 +318,19 @@ export function ToolApprovalCard({
                     Approve
                   </button>
                 </Liquid.Item>
-                <Liquid.Item morph={{ shape: true }} transition="snappy">
-                  <button
-                    className="option-btn"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onRespond('allow-session', note.trim() || undefined)}
-                  >
-                    Allow for session
-                  </button>
-                </Liquid.Item>
+                {card.allowSessionAllowed !== false && card.risks.length === 0 && (
+                  <Liquid.Item morph={{ shape: true }} transition="snappy">
+                    <button
+                      className="option-btn"
+                      type="button"
+                      disabled={busy}
+                      title={`Allow non-risky ${card.toolName} calls for this session`}
+                      onClick={() => onRespond('allow-session', note.trim() || undefined)}
+                    >
+                      Allow safe {card.toolName}
+                    </button>
+                  </Liquid.Item>
+                )}
                 <Liquid.Item morph={{ shape: true }} transition="snappy">
                   <button
                     className="btn-deny"
@@ -339,7 +347,7 @@ export function ToolApprovalCard({
         ) : (
           <div className="resolved-stack">
             <div className={`resolved-banner ${approved ? 'approved' : 'denied'}`}>
-              {approved ? 'Approved and executed' : 'Denied by user'}
+              {approved ? 'Approved' : 'Denied'}
             </div>
             {card.responseNote && <div className="card-meta">Note: {card.responseNote}</div>}
           </div>

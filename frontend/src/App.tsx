@@ -111,20 +111,28 @@ function PongShell() {
     root.setProperty('--pong-accent', accentHex);
   }, [vm.activeBackground]);
 
-  const openPaneTab = useCallback((kind: Exclude<WorkspaceTabKind, 'agent'>, title: string) => {
-    setSurfaceMode('chat');
-    setTabs((prev) => {
-      const existing = prev.find((t) => t.kind === kind);
-      if (existing) {
-        setActiveTabId(existing.id);
-        return prev;
-      }
-      const id = `tab-${kind}-${Date.now().toString(36)}`;
-      setActiveTabId(id);
-      return [...prev, { id, kind, title }];
-    });
-    setCmdTOpen(false);
-  }, []);
+  const openPaneTab = useCallback(
+    (kind: Exclude<WorkspaceTabKind, 'agent'>, title: string) => {
+      setSurfaceMode('chat');
+      const targetCwd = vm.activeSession?.cwd;
+      setTabs((prev) => {
+        // For terminal tabs, reuse an existing terminal for the same cwd so switching agents never kills running shells
+        const existing =
+          kind === 'terminal'
+            ? prev.find((t) => t.kind === 'terminal' && t.cwd === targetCwd)
+            : prev.find((t) => t.kind === kind);
+        if (existing) {
+          setActiveTabId(existing.id);
+          return prev;
+        }
+        const id = `tab-${kind}-${Date.now().toString(36)}`;
+        setActiveTabId(id);
+        return [...prev, { id, kind, title, ...(kind === 'terminal' ? { cwd: targetCwd } : {}) }];
+      });
+      setCmdTOpen(false);
+    },
+    [vm.activeSession?.cwd],
+  );
 
   const closePaneTab = useCallback((id: string) => {
     setTabs((prev) => {
@@ -146,6 +154,7 @@ function PongShell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+        if (modal || onboardingOpen) return;
         e.preventDefault();
         if (vm.activeSession) setCmdTOpen((open) => !open);
         return;
@@ -265,7 +274,7 @@ function PongShell() {
                 .filter((t) => t.kind !== 'agent')
                 .map((t) => (
                   <div key={t.id} className="hl-pane-wrap" hidden={activeTab.id !== t.id}>
-                    {t.kind === 'terminal' && <InteractiveTerminalPane />}
+                    {t.kind === 'terminal' && <InteractiveTerminalPane initialCwd={t.cwd} />}
                     {t.kind === 'diff' && <GitDiffPane />}
                     {t.kind === 'browser' && <LocalPreviewPane />}
                   </div>
@@ -276,6 +285,7 @@ function PongShell() {
               <CommandComposer
                 onOpenSettings={(tab = 'mcp') => setModal({ kind: 'settings', tab })}
                 modalOpen={modal !== null || cmdTOpen || onboardingOpen}
+                hidden={surfaceMode !== 'chat' || activeTab.kind !== 'agent'}
               />
             </div>
           </div>

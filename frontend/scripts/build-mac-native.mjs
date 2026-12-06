@@ -33,7 +33,10 @@ function findNodeIncludeDir() {
 }
 
 const includeDir = findNodeIncludeDir();
-const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+const requestedArch = process.env.PONG_TARGET_ARCH;
+const arch = requestedArch === 'arm64' || requestedArch === 'x86_64'
+  ? requestedArch
+  : (process.arch === 'arm64' ? 'arm64' : 'x86_64');
 
 const TARGETS = [
   {
@@ -75,9 +78,16 @@ for (const t of TARGETS) {
     ],
     { stdio: 'inherit' },
   );
-  const mod = require(outPath);
-  if (!t.verify(mod)) {
-    throw new Error(`Compiled ${t.out} failed export verification`);
+  if (arch === process.arch) {
+    const mod = require(outPath);
+    if (!t.verify(mod)) {
+      throw new Error(`Compiled ${t.out} failed export verification`);
+    }
+  } else {
+    const archOut = execFileSync('lipo', ['-archs', outPath], { encoding: 'utf8' }).trim();
+    if (!archOut.split(/\s+/).includes(arch)) {
+      throw new Error(`Compiled ${t.out} has arch "${archOut}", expected "${arch}"`);
+    }
   }
   const sizeKb = (fs.statSync(outPath).size / 1024).toFixed(1);
   console.log(`Built ${path.relative(process.cwd(), outPath)} (${arch}, ${sizeKb} KB).`);

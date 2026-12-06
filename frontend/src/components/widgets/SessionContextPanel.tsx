@@ -98,16 +98,18 @@ export function SessionContextPanel() {
     const output = usage?.output ?? 0;
     const reasoning = usage?.reasoning ?? 0;
     return [
-      { id: 'input', label: 'Prompt Input', tokens: input, color: '#38bdf8', detail: 'Active turn input tokens' },
-      { id: 'cached', label: 'Cached Context', tokens: cached, color: '#2dd4bf', detail: 'Prompt cache hits from CLI' },
-      { id: 'output', label: 'Output', tokens: output, color: '#c084fc', detail: 'Generated assistant & tool output' },
-      { id: 'reasoning', label: 'Reasoning', tokens: reasoning, color: '#fbbf24', detail: 'Extended thinking tokens' },
+      { id: 'input', label: 'Prompt Input', tokens: input, color: '#38bdf8', detail: 'Latest turn prompt tokens' },
+      { id: 'cached', label: 'Cached Context', tokens: cached, color: '#2dd4bf', detail: 'Latest turn cached prompt tokens' },
+      { id: 'output', label: 'Output (total)', tokens: output, color: '#c084fc', detail: 'Cumulative assistant output tokens' },
+      { id: 'reasoning', label: 'Reasoning (total)', tokens: reasoning, color: '#fbbf24', detail: 'Cumulative reasoning tokens' },
     ];
   }, [usage?.input, usage?.cached, usage?.output, usage?.reasoning]);
-  const total = useMemo(() => slices.reduce((sum, s) => sum + s.tokens, 0), [slices]);
+  // Context window occupancy is latest turn input + cached (output/reasoning are cumulative stats)
+  const total = (usage?.input ?? 0) + (usage?.cached ?? 0);
   const window_ = total <= softWindow ? softWindow : contextMax;
   const reclaimable = usage?.cached ?? 0;
   const isRunning = Boolean(session && vm.activeRuns[session.id]);
+  const canCompact = Boolean(session && !isRunning && session.provider !== 'agy');
 
   const barRef = useRef<HTMLCanvasElement>(null);
   const fxRef = useRef<HTMLCanvasElement>(null);
@@ -484,7 +486,13 @@ export function SessionContextPanel() {
             </>
           )}
         </span>
-        <button className="sc-compact" type="button" onClick={onCompact} disabled={!session || isRunning}>
+        <button
+          className="sc-compact"
+          type="button"
+          onClick={onCompact}
+          disabled={!canCompact}
+          title={session?.provider === 'agy' ? 'Antigravity CLI does not expose native context compaction' : 'Compact conversation context'}
+        >
           Compact
         </button>
       </footer>

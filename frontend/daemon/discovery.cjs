@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveBinary, resolveUserPath } = require('./pathResolver.cjs');
+const { makeProjectId } = require('./stateStore.cjs');
 
 const CLAUDE_DEFAULT_MODELS = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', contextWindow: 1_000_000 },
@@ -75,7 +76,7 @@ function discoverCodexModels(homeDir) {
   for (const m of list) {
     const id = typeof m === 'string' ? m : (m?.slug || m?.id || m?.model);
     if (!id || typeof id !== 'string' || seen.has(id)) continue;
-    if (m && typeof m === 'object' && m.visibility === 'hidden') continue;
+    if (m && typeof m === 'object' && (m.visibility === 'hidden' || m.visibility === 'hide')) continue;
     seen.add(id);
     models.push({
       id,
@@ -151,22 +152,73 @@ function discoverProviders(overrides = {}, homeDir = os.homedir()) {
   ];
 }
 
-/** Strips userinfo/query secrets from HTTP URLs before surfacing MCP metadata to the renderer. */
+const SECRET_FLAG_RE = /^--?(?:api[-_]?key|token|access[-_]?token|auth[-_]?token|secret|password|passwd|bearer|credential|key)$/i;
+const SECRET_KV_RE = /^(--?[a-z0-9_-]*(?:key|token|secret|pass(?:word)?|auth)[a-z0-9_-]*|[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH)[A-Z0-9_]*)=(.+)$/i;
+const SECRET_VALUE_RE = /^(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[a-zA-Z0-9]{12,}|xox[baprs]-[a-zA-Z0-9-]+|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|AIza[0-9A-Za-z_-]{20,})$/;
+
+/** Strips userinfo, query, fragment, and token-like path segments from URLs before surfacing to UI or state. */
 function sanitizeEndpoint(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
     try {
       const u = new URL(trimmed);
       u.username = '';
       u.password = '';
       u.search = '';
+      u.hash = '';
+      u.pathname = u.pathname
+        .split('/')
+        .map((seg) => (SECRET_VALUE_RE.test(seg) || /^[a-f0-9]{32,}$/i.test(seg) ? '[redacted]' : seg))
+        .join('/');
       return u.toString();
     } catch {
-      return trimmed.split('?')[0] || trimmed;
+      return trimmed
+        .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/\s]+@/i, '$1')
+        .split(/[?#]/)[0] || trimmed;
     }
   }
   return trimmed;
+}
+
+/** Redacts secret-bearing CLI arguments (flags, KEY=VAL, embedded URL credentials, token values). */
+function redactCommandArgs(cmd, args = []) {
+  const out = [];
+  if (cmd) out.push(sanitizeEndpoint(cmd));
+  let redactNext = false;
+  for (const rawArg of args) {
+    if (typeof rawArg !== 'string') continue;
+    if (redactNext) {
+      out.push('[redacted]');
+      redactNext = false;
+      continue;
+    }
+    if (SECRET_FLAG_RE.test(rawArg)) {
+      out.push(rawArg);
+      redactNext = true;
+      continue;
+    }
+    const kv = SECRET_KV_RE.exec(rawArg);
+    if (kv) {
+      out.push(`${kv[1]}=[redacted]`);
+      continue;
+    }
+    if (SECRET_VALUE_RE.test(rawArg)) {
+      out.push('[redacted]');
+      continue;
+    }
+    out.push(sanitizeEndpoint(rawArg));
+  }
+  return out.filter(Boolean).join(' ').trim();
+}
+
+function redactCommandString(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return sanitizeEndpoint(trimmed);
+  const parts = trimmed.split(/\s+/);
+  return redactCommandArgs(parts[0], parts.slice(1));
 }
 
 function parseJsonMcpServers(obj, source) {
@@ -181,7 +233,7 @@ function parseJsonMcpServers(obj, source) {
     const args = Array.isArray(entry.args) ? entry.args.filter((a) => typeof a === 'string') : [];
     const endpointOrCommand = isHttp
       ? sanitizeEndpoint(entry.url)
-      : [cmd, ...args].filter(Boolean).join(' ').trim();
+      : redactCommandArgs(cmd, args);
     if (!endpointOrCommand) continue;
     const bin = !isHttp && cmd ? resolveBinary(cmd) : null;
     servers.push({
@@ -197,14 +249,46 @@ function parseJsonMcpServers(obj, source) {
   return servers;
 }
 
+function stripTomlComment(rawLine) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i];
+    if (escaped) { escaped = false; continue; }
+    if (inDouble && ch === '\\') { escaped = true; continue; }
+    if (!inDouble && ch === "'") { inSingle = !inSingle; continue; }
+    if (!inSingle && ch === '"') { inDouble = !inDouble; continue; }
+    if (!inSingle && !inDouble && ch === '#') {
+      return rawLine.slice(0, i);
+    }
+  }
+  return rawLine;
+}
+
 /** Minimal safe TOML parser for `[mcp_servers.<name>]` blocks in ~/.codex/config.toml (drops env/headers). */
 function parseCodexTomlMcps(text, source = 'codex') {
   const servers = [];
   const sections = new Map();
   let current = null;
+  let collectingArgs = false;
+  let argsBuffer = '';
+
+  const flushArgs = () => {
+    if (!current || !collectingArgs) return;
+    current.args = [...argsBuffer.matchAll(/["']([^"']*)["']/g)].map((m) => m[1]);
+    collectingArgs = false;
+    argsBuffer = '';
+  };
+
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = stripTomlComment(rawLine).trim();
     if (!line) continue;
+    if (collectingArgs) {
+      argsBuffer += ' ' + line;
+      if (line.includes(']')) flushArgs();
+      continue;
+    }
     const secMatch = /^\[mcp_servers\.([^\].]+)\]$/.exec(line);
     if (secMatch) {
       const name = secMatch[1].replace(/^["']|["']$/g, '').trim();
@@ -226,13 +310,19 @@ function parseCodexTomlMcps(text, source = 'codex') {
     } else if (key === 'enabled') {
       current.enabled = rawVal.trim() !== 'false';
     } else if (key === 'args') {
-      const matches = [...rawVal.matchAll(/["']([^"']*)["']/g)].map((m) => m[1]);
-      current.args = matches;
+      if (rawVal.includes('[') && !rawVal.includes(']')) {
+        collectingArgs = true;
+        argsBuffer = rawVal;
+      } else {
+        current.args = [...rawVal.matchAll(/["']([^"']*)["']/g)].map((m) => m[1]);
+      }
     }
   }
+  flushArgs();
+
   for (const s of sections.values()) {
     const isHttp = Boolean(s.url);
-    const endpointOrCommand = isHttp ? sanitizeEndpoint(s.url) : [s.command, ...s.args].filter(Boolean).join(' ').trim();
+    const endpointOrCommand = isHttp ? sanitizeEndpoint(s.url) : redactCommandArgs(s.command, s.args);
     if (!endpointOrCommand) continue;
     const bin = !isHttp && s.command ? resolveBinary(s.command) : null;
     servers.push({
@@ -282,6 +372,7 @@ function discoverLocalMcpServers(projectPaths = [], homeDir = os.homedir()) {
   }
 
   for (const dir of projectPaths) {
+    if (isUnsafeIcloudPath(dir, homeDir)) continue;
     const projMcp = path.join(dir, '.mcp.json');
     const parsed = readJsonSafe(projMcp);
     if (parsed) pushUnique(parseJsonMcpServers(parsed, path.basename(dir)));
@@ -290,10 +381,28 @@ function discoverLocalMcpServers(projectPaths = [], homeDir = os.homedir()) {
   return found;
 }
 
+function canonicalLower(p) {
+  let current = path.resolve(String(p || ''));
+  const tail = [];
+  while (current && current !== path.dirname(current)) {
+    try {
+      const real = fs.realpathSync(current);
+      const joined = tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'darwin' ? joined.toLowerCase() : joined;
+    } catch {
+      tail.push(path.basename(current));
+      current = path.dirname(current);
+    }
+  }
+  const fallback = path.resolve(String(p || ''));
+  return process.platform === 'darwin' ? fallback.toLowerCase() : fallback;
+}
+
 function isUnsafeIcloudPath(targetPath, homeDir = os.homedir()) {
-  const resolved = path.resolve(targetPath);
+  if (!targetPath) return false;
+  const resolved = canonicalLower(targetPath);
   for (const blocked of ['Documents', 'Desktop']) {
-    const dir = path.join(homeDir, blocked);
+    const dir = canonicalLower(path.join(homeDir, blocked));
     if (resolved === dir || resolved.startsWith(`${dir}${path.sep}`)) return true;
   }
   return false;
@@ -333,7 +442,7 @@ function discoverLocalProjects(extraPaths = [], homeDir = os.homedir()) {
       if (!branch && source === 'scan') return;
       seen.add(resolved);
       projects.push({
-        id: `proj-${Buffer.from(resolved).toString('base64url').slice(0, 16)}`,
+        id: makeProjectId(resolved),
         name: path.basename(resolved) || resolved,
         path: resolved,
         branch: branch || undefined,
@@ -536,6 +645,8 @@ module.exports = {
   probeMcpServer,
   parseCodexTomlMcps,
   sanitizeEndpoint,
+  redactCommandArgs,
+  redactCommandString,
   readGitBranchQuick,
   isUnsafeIcloudPath,
 };

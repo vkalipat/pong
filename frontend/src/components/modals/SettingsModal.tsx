@@ -3,7 +3,7 @@
 // Workspaces (local repos & folder picker), and MCP (discovered + custom + live health probes).
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePong } from '../../lib/pongController';
-import { MCP_PRESETS, parseImportedMcpJson, PERMISSION_MODES } from '../../lib/pongCatalog';
+import { MCP_PRESETS, parseImportedMcpJson, permissionModesForProvider } from '../../lib/pongCatalog';
 import { LOCAL_VOICE_MODELS } from '../../lib/localSttClient';
 import type { LocalVoiceModelId, McpProbeResult, ProviderId } from '../../types/pong';
 import { PixelSelect } from '../widgets/PixelGridPopover';
@@ -181,6 +181,35 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
   const activeDefaultProv = providers.find((p) => p.id === profile.defaultProvider);
   const isMacDesktop = Boolean(typeof window !== 'undefined' && window.pongDesktop?.isDesktop);
 
+  // Buffered text inputs so fast typing never loses characters or triggers a PATCH per keystroke
+  const [nameDraft, setNameDraft] = useState(profile.userName);
+  const [pathDrafts, setPathDrafts] = useState<Partial<Record<ProviderId, string>>>(() => ({ ...profile.providerPaths }));
+
+  useEffect(() => {
+    setNameDraft(profile.userName);
+  }, [profile.userName]);
+
+  useEffect(() => {
+    setPathDrafts({ ...profile.providerPaths });
+  }, [profile.providerPaths]);
+
+  const commitName = () => {
+    const clean = nameDraft.trim();
+    if (clean !== profile.userName) {
+      void controller.updateProfile({ userName: clean || 'User' }).catch(() => {});
+    }
+  };
+
+  const commitProviderPath = (providerId: ProviderId) => {
+    const nextVal = (pathDrafts[providerId] ?? '').trim();
+    const prevVal = (profile.providerPaths[providerId] ?? '').trim();
+    if (nextVal !== prevVal) {
+      void controller.updateProfile({
+        providerPaths: { ...profile.providerPaths, [providerId]: nextVal },
+      }).catch(() => {});
+    }
+  };
+
   const handleRescan = async () => {
     setRescanning(true);
     try {
@@ -219,8 +248,15 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
     const srv = vm.allMcpServers.find((m) => m.id === id);
     if (!srv) return;
     setMcpProbes((prev) => ({ ...prev, [id]: 'testing' }));
-    const res = await controller.testMcp(srv);
-    setMcpProbes((prev) => ({ ...prev, [id]: res }));
+    try {
+      const res = await controller.testMcp(srv);
+      setMcpProbes((prev) => ({ ...prev, [id]: res }));
+    } catch (err) {
+      setMcpProbes((prev) => ({
+        ...prev,
+        [id]: { status: 'err', label: 'Failed', detail: err instanceof Error ? err.message : 'Probe failed.' },
+      }));
+    }
   };
 
   const handleAddMcp = async (e: FormEvent) => {
@@ -325,8 +361,14 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                   <span className="set-row-label">Display name</span>
                   <input
                     className="set-input"
-                    value={profile.userName}
-                    onChange={(e) => void controller.updateProfile({ userName: e.target.value })}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onBlur={commitName}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
                   />
                 </label>
                 <div className="set-row">
@@ -345,7 +387,8 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                         void controller.updateProfile({
                           defaultProvider: next,
                           ...(info?.models[0] ? { defaultModel: info.models[0].id } : {}),
-                        });
+                          ...(next === 'agy' && profile.defaultPermissionMode === 'ask' ? { defaultPermissionMode: 'acceptEdits' } : {}),
+                        }).catch(() => {});
                       }}
                     />
                   </div>
@@ -361,7 +404,7 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                         value: m.id,
                         label: m.label,
                       }))}
-                      onChange={(next) => void controller.updateProfile({ defaultModel: next })}
+                      onChange={(next) => void controller.updateProfile({ defaultModel: next }).catch(() => {})}
                     />
                   </div>
                 </div>
@@ -372,8 +415,8 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                       label="Default permissions"
                       className="set-input"
                       value={profile.defaultPermissionMode}
-                      options={PERMISSION_MODES.map((m) => ({ value: m.id, label: m.label }))}
-                      onChange={(next) => void controller.updateProfile({ defaultPermissionMode: next })}
+                      options={permissionModesForProvider(profile.defaultProvider).map((m) => ({ value: m.id, label: m.label }))}
+                      onChange={(next) => void controller.updateProfile({ defaultPermissionMode: next }).catch(() => {})}
                     />
                   </div>
                 </div>
@@ -424,12 +467,12 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                       className="set-input mono"
                       style={{ width: 190 }}
                       placeholder={`Custom ${p.id} path`}
-                      value={profile.providerPaths[p.id] ?? ''}
-                      onChange={(e) =>
-                        void controller.updateProfile({
-                          providerPaths: { ...profile.providerPaths, [p.id]: e.target.value },
-                        })
-                      }
+                      value={pathDrafts[p.id] ?? ''}
+                      onChange={(e) => setPathDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      onBlur={() => commitProviderPath(p.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
                     />
                   </div>
                 ))}
@@ -462,7 +505,11 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                       className="set-remove-btn"
                       type="button"
                       aria-label={`Remove ${p.name}`}
-                      onClick={() => void controller.removeProject(p.id)}
+                      onClick={() =>
+                        void controller.removeProject(p.id).catch((err) => {
+                          setProjNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to remove project.' });
+                        })
+                      }
                     >
                       ×
                     </button>
@@ -522,6 +569,11 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
               )}
 
               <div className="set-group">
+                <div className="set-row">
+                  <span className="card-meta">
+                    Local MCP inventory from your Claude, Codex, and project configs (redacted for display; CLI runtime enablement follows your CLI config files).
+                  </span>
+                </div>
                 {vm.allMcpServers.map((s) => {
                   const probe = mcpProbes[s.id];
                   return (
@@ -561,7 +613,11 @@ export function SettingsModal({ initialTab = 'general', onClose, onOpenOnboardin
                             className="set-remove-btn"
                             type="button"
                             aria-label={`Remove ${s.name}`}
-                            onClick={() => void controller.removeMcp(s.id)}
+                            onClick={() =>
+                              void controller.removeMcp(s.id).catch((err) => {
+                                setMcpNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to remove server.' });
+                              })
+                            }
                           >
                             ×
                           </button>

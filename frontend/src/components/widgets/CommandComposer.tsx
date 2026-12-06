@@ -6,7 +6,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -15,7 +14,7 @@ import { ThinkingOrb } from 'thinking-orbs';
 import { PixelGridPopover } from './PixelGridPopover';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
 import { usePong } from '../../lib/pongController';
-import { PERMISSION_MODES, shortModelLabel, THINKING_EFFORTS } from '../../lib/pongCatalog';
+import { permissionModesForProvider, shortModelLabel, THINKING_EFFORTS } from '../../lib/pongCatalog';
 import {
   checkLocalModelInstalled,
   createLocalSttClient,
@@ -68,9 +67,10 @@ const POPOVER_LABELS: Readonly<Record<PopoverId, string>> = {
 export interface CommandComposerProps {
   readonly onOpenSettings?: (tab?: SettingsTabId) => void;
   readonly modalOpen?: boolean;
+  readonly hidden?: boolean;
 }
 
-export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandComposerProps) {
+export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = false }: CommandComposerProps) {
   const { controller, vm } = usePong();
   const { composer } = vm;
   const session = vm.activeSession;
@@ -94,7 +94,6 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
   const [workspaceFiles, setWorkspaceFiles] = useState<readonly WorkspaceFileEntry[]>([]);
 
   const micBtnRef = useRef<HTMLButtonElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<VoiceAudioCapture | null>(null);
   const sttRef = useRef<SttController | null>(null);
   const pendingFinalRef = useRef<string | null>(null);
@@ -136,13 +135,18 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     };
   }, [controller]);
 
-  // Load real workspace files when the Attach popover opens
+  // Load real workspace files when the Attach popover opens (keyed by session ID, never streamed deltas)
+  const activeSessionId = session?.id ?? null;
   useEffect(() => {
-    if (open?.id !== 'attach' || !session) return;
+    if (open?.id !== 'attach' || !activeSessionId) {
+      setWorkspaceFiles([]);
+      return;
+    }
     let alive = true;
+    setWorkspaceFiles([]);
     void controller
       .getClient()
-      ?.listFiles(session.id)
+      ?.listFiles(activeSessionId)
       .then((res) => {
         if (alive) setWorkspaceFiles(res.files);
       })
@@ -152,7 +156,43 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     return () => {
       alive = false;
     };
-  }, [open?.id, session, controller]);
+  }, [open?.id, activeSessionId, controller]);
+
+  // Restart local STT worker whenever the user selects a different voice model in Settings
+  const prevVoiceModelRef = useRef(composer.voiceModelId);
+  useEffect(() => {
+    if (prevVoiceModelRef.current === composer.voiceModelId) return;
+    prevVoiceModelRef.current = composer.voiceModelId;
+    sttGenRef.current += 1;
+    sttRef.current?.dispose();
+    sttRef.current = null;
+    void checkLocalModelInstalled(composer.voiceModelId)
+      .then((ok) => {
+        controller.updateComposer({
+          voiceModelStatus: ok ? 'ready' : 'not-installed',
+          voiceModelProgress: ok ? 100 : 0,
+        });
+      })
+      .catch(() => {});
+  }, [composer.voiceModelId, controller]);
+
+  // Stop any live microphone recording if the composer is hidden (e.g. switched to Overview or Terminal)
+  useEffect(() => {
+    if (!hidden) return;
+    if (voiceBusy || micPendingRef.current) {
+      tokenRef.current += 1;
+      window.clearInterval(partialTimerRef.current);
+      partialReqIdsRef.current.clear();
+      pendingFinalRef.current = null;
+      captureSessionIdRef.current = null;
+      activeStreamRef.current?.getTracks().forEach((t) => t.stop());
+      activeStreamRef.current = null;
+      mic.stop();
+      void captureRef.current?.dispose();
+      captureRef.current = null;
+      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
+    }
+  }, [hidden, voiceBusy, mic, controller]);
 
   useEffect(() => {
     if (!transcribing) {
@@ -197,7 +237,15 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
           if (gen === sttGenRef.current) controller.updateComposer({ voiceModelProgress: Math.round(p) });
         },
         onTranscript: ({ requestId, text, final }) => {
-          if (gen !== sttGenRef.current || captureSessionIdRef.current !== sessionIdRef.current) return;
+          if (gen !== sttGenRef.current) return;
+          if (captureSessionIdRef.current !== sessionIdRef.current) {
+            if (final && requestId === pendingFinalRef.current) {
+              pendingFinalRef.current = null;
+              captureSessionIdRef.current = null;
+              controller.updateComposer({ liveTranscript: '', voiceStatus: 'idle' });
+            }
+            return;
+          }
           const c = controller.getSnapshot().composer;
           if (!final) {
             if (!partialReqIdsRef.current.has(requestId)) return;
@@ -307,7 +355,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
   };
 
   const stopListening = async () => {
-    const token = tokenRef.current;
+    const token = ++tokenRef.current;
     window.clearInterval(partialTimerRef.current);
     partialReqIdsRef.current.clear();
     activeStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -369,7 +417,6 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     const attached = composer.attachments.map((a) => (a.path ? `@${a.path}` : a.name));
     const fullPrompt = attached.length > 0 ? `${text}\n\nFiles: ${attached.join(', ')}` : text;
     void controller.sendPrompt(fullPrompt);
-    for (const a of composer.attachments) controller.removeAttachment(a.id);
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -396,24 +443,14 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     setOpen(null);
   }, []);
 
-  const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
-    for (const f of Array.from(e.target.files ?? [])) {
-      controller.addAttachment({
-        id: `att-${f.name}-${f.size}-${f.lastModified}`,
-        name: f.name,
-        sizeLabel: formatBytes(f.size),
-      });
-    }
-    e.target.value = '';
-  };
-
   const activeProvider = vm.discovery.providers.find((p) => p.id === (session?.provider ?? vm.state.profile.defaultProvider));
   const modelOptions = activeProvider?.models ?? [];
   const activeModel = modelOptions.find((m) => m.id === session?.model) ?? { id: session?.model ?? 'default', label: session?.model ?? 'Default', contextWindow: 1_000_000 };
   const effortId = session?.thinkingEffort ?? 'medium';
   const effortIndex = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === effortId));
   const effortSpec = THINKING_EFFORTS[effortIndex] ?? THINKING_EFFORTS[2]!;
-  const modeSpec = PERMISSION_MODES.find((m) => m.id === (session?.permissionMode ?? 'acceptEdits')) ?? PERMISSION_MODES[1]!;
+  const availableModes = permissionModesForProvider(session?.provider);
+  const modeSpec = availableModes.find((m) => m.id === (session?.permissionMode ?? 'acceptEdits')) ?? availableModes[0]!;
 
   const inputValue = voiceBusy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
   const placeholder = !session
@@ -553,7 +590,8 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
               aria-label={`Permission mode: ${modeSpec.shortLabel}`}
               aria-expanded={open?.id === 'mode'}
               aria-haspopup="menu"
-              disabled={!session}
+              disabled={!session || isRunning}
+              title={isRunning ? 'Permission mode applies at the start of a turn' : modeSpec.description}
               onClick={togglePopover('mode')}
             >
               <span>{modeSpec.shortLabel}</span>
@@ -617,8 +655,6 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
           </div>
         </div>
 
-        <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
-
         <PixelGridPopover
           open={open !== null}
           anchor={open?.anchor ?? null}
@@ -629,43 +665,35 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
         >
           {open?.id === 'attach' && (
             <>
-              <button
-                className="iv-pop-item"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  fileRef.current?.click();
-                  closePopover(false);
-                }}
-              >
-                <span className="pop-label">Pick file from disk…</span>
-              </button>
-              {workspaceFiles.length > 0 && <div className="iv-pop-sep" />}
-              {workspaceFiles.slice(0, 10).map((f) => {
-                const added = attachedPaths.has(f.path);
-                return (
-                  <button
-                    key={f.path}
-                    className="iv-pop-item"
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      if (!added) {
-                        controller.addAttachment({
-                          id: `ws-${f.path}`,
-                          name: f.path.split('/').pop() || f.path,
-                          path: f.path,
-                          sizeLabel: formatBytes(f.size),
-                        });
-                      }
-                      closePopover(false);
-                    }}
-                  >
-                    <span className="pop-label mono">{f.path}</span>
-                    <span className="pop-right">{added ? <CheckIcon /> : null}</span>
-                  </button>
-                );
-              })}
+              {workspaceFiles.length === 0 ? (
+                <div className="empty-note" style={{ padding: '8px 10px' }}>No workspace files found</div>
+              ) : (
+                workspaceFiles.slice(0, 12).map((f) => {
+                  const added = attachedPaths.has(f.path);
+                  return (
+                    <button
+                      key={f.path}
+                      className="iv-pop-item"
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        if (!added) {
+                          controller.addAttachment({
+                            id: `ws-${f.path}`,
+                            name: f.path.split('/').pop() || f.path,
+                            path: f.path,
+                            sizeLabel: formatBytes(f.size),
+                          });
+                        }
+                        closePopover(false);
+                      }}
+                    >
+                      <span className="pop-label mono">{f.path}</span>
+                      <span className="pop-right">{added ? <CheckIcon /> : null}</span>
+                    </button>
+                  );
+                })
+              )}
             </>
           )}
 
@@ -679,7 +707,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
                 role="menuitemradio"
                 aria-checked={session.model === m.id}
                 onClick={() => {
-                  void controller.updateSession(session.id, { model: m.id });
+                  void controller.updateSession(session.id, { model: m.id }).catch(() => {});
                   closePopover(true);
                 }}
               >
@@ -692,7 +720,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
 
           {open?.id === 'mode' && session && (
             <>
-              {PERMISSION_MODES.map((m) => (
+              {availableModes.map((m) => (
                 <button
                   key={m.id}
                   className="iv-pop-item"
@@ -701,7 +729,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
                   aria-checked={session.permissionMode === m.id}
                   title={m.description}
                   onClick={() => {
-                    void controller.updateSession(session.id, { permissionMode: m.id });
+                    void controller.updateSession(session.id, { permissionMode: m.id }).catch(() => {});
                     closePopover(true);
                   }}
                 >

@@ -1,11 +1,11 @@
 // Launch a new local Pong agent (with repo picker, CLI engine, dynamic model, permission mode,
 // and optional git worktree isolation) OR import/resume an existing local CLI session.
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { usePong } from '../../lib/pongController';
 import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarTypeForSession } from '../../lib/agentAvatars';
-import { PERMISSION_MODES } from '../../lib/pongCatalog';
+import { permissionModesForProvider } from '../../lib/pongCatalog';
 import type { PermissionMode, ProviderId, ResumableCliSession } from '../../types/pong';
 import { ModalFrame } from './SettingsModal';
 import { PixelSelect } from '../widgets/PixelGridPopover';
@@ -55,10 +55,27 @@ export function LaunchAgentModal({
   const [customPathMode, setCustomPathMode] = useState(!allProjects.some((p) => p.path === initialCwd));
   const [provider, setProvider] = useState<ProviderId>(initialProvider);
   const activeProv = providers.find((p) => p.id === provider);
-  const [model, setModel] = useState(activeProv?.models[0]?.id || profile.defaultModel);
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>(profile.defaultPermissionMode);
+  const initialModel =
+    profile.defaultModel && activeProv?.models.some((m) => m.id === profile.defaultModel)
+      ? profile.defaultModel
+      : (activeProv?.models[0]?.id || profile.defaultModel);
+  const [model, setModel] = useState(initialModel);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(
+    initialProvider === 'agy' && profile.defaultPermissionMode === 'ask' ? 'acceptEdits' : profile.defaultPermissionMode,
+  );
   const [isolateWorktree, setIsolateWorktree] = useState(false);
   const [branchName, setBranchName] = useState('');
+  const [loadingResumable, setLoadingResumable] = useState(false);
+
+  // Opt-in fresh CLI transcript scan whenever the user opens the Resume tab
+  useEffect(() => {
+    if (modeTab !== 'resume') return;
+    setLoadingResumable(true);
+    void controller
+      .loadResumableCliSessions()
+      .catch(() => {})
+      .finally(() => setLoadingResumable(false));
+  }, [modeTab, controller]);
 
   const nextScene = getHalftoneByIndex(allocateNextHalftoneIndex(sessions.map((s) => s.backgroundIndex)));
   const selectedProj = allProjects.find((p) => p.path === cwd);
@@ -67,6 +84,9 @@ export function LaunchAgentModal({
     setProvider(next);
     const info = providers.find((p) => p.id === next);
     if (info?.models[0]) setModel(info.models[0].id);
+    if (next === 'agy' && permissionMode === 'ask') {
+      setPermissionMode('acceptEdits');
+    }
   };
 
   const onPickFolder = async () => {
@@ -98,7 +118,7 @@ export function LaunchAgentModal({
         provider,
         model,
         permissionMode,
-        isolateWorktree: Boolean(isolateWorktree && selectedProj?.isGitRepo),
+        isolateWorktree: Boolean(isolateWorktree && (selectedProj ? selectedProj.isGitRepo : true)),
         branchName: branchName.trim() || undefined,
       });
       if (created) {
@@ -203,6 +223,11 @@ export function LaunchAgentModal({
                     value={cwd}
                     onChange={(e) => setCwd(e.target.value)}
                   />
+                  {isMacDesktop && (
+                    <button type="button" className="custom-select-back" onClick={() => void onPickFolder()}>
+                      Browse
+                    </button>
+                  )}
                   {allProjects.length > 0 && (
                     <button
                       type="button"
@@ -273,13 +298,13 @@ export function LaunchAgentModal({
               <PixelSelect
                 label="Permissions"
                 value={permissionMode}
-                options={PERMISSION_MODES.map((m) => ({ value: m.id, label: m.label }))}
+                options={permissionModesForProvider(provider).map((m) => ({ value: m.id, label: m.label }))}
                 onChange={setPermissionMode}
               />
             </div>
           </div>
 
-          {selectedProj?.isGitRepo && (
+          {(!selectedProj || selectedProj.isGitRepo) && (
             <div className="set-group">
               <div className="set-row">
                 <div>
@@ -373,7 +398,9 @@ export function LaunchAgentModal({
               </div>
             ))}
             {filteredResumable.length === 0 && (
-              <div className="empty-note">No matching local CLI sessions found.</div>
+              <div className="empty-note">
+                {loadingResumable ? 'Scanning local Claude Code and Codex threads…' : 'No matching local CLI sessions found.'}
+              </div>
             )}
           </div>
 

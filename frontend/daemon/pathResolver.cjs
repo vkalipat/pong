@@ -82,12 +82,19 @@ function resolveUserPath(forceRefresh = false) {
   return cachedPath;
 }
 
-/** Finds an executable binary by name (or validates an explicit override path). */
+/** Finds an executable binary by name (or validates an explicit override path strictly). */
 function resolveBinary(nameOrPath, customPath) {
-  const candidates = [];
   if (customPath && typeof customPath === 'string' && customPath.trim()) {
-    candidates.push(customPath.trim().replace(/^~(?=\/|$)/, os.homedir()));
+    const explicit = path.resolve(customPath.trim().replace(/^~(?=\/|$)/, os.homedir()));
+    try {
+      fs.accessSync(explicit, fs.constants.X_OK);
+      if (fs.statSync(explicit).isFile()) return explicit;
+    } catch {
+      return null;
+    }
+    return null;
   }
+  const candidates = [];
   if (nameOrPath.includes(path.sep)) {
     candidates.push(nameOrPath.replace(/^~(?=\/|$)/, os.homedir()));
   } else {

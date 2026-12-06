@@ -16,6 +16,7 @@ export interface WorkspaceTab {
   readonly id: string;
   readonly kind: WorkspaceTabKind;
   readonly title: string;
+  readonly cwd?: string;
 }
 
 export const DEFAULT_AGENT_TAB: WorkspaceTab = {
@@ -126,12 +127,14 @@ export function CommandTModal({ onSelect, onClose }: CommandTModalProps) {
   );
 }
 
-/** Real interactive macOS zsh PTY pane rendered with xterm.js. */
-export function InteractiveTerminalPane() {
+/** Real interactive macOS zsh PTY pane rendered with xterm.js, anchored to its launch directory. */
+export function InteractiveTerminalPane({ initialCwd }: { readonly initialCwd?: string }) {
   const { controller, vm } = usePong();
-  const cwd = vm.activeSession?.cwd ?? vm.discovery.homeDir;
+  const launchCwd = useRef(initialCwd || vm.activeSession?.cwd || vm.discovery.homeDir || '');
   const hostRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<'connecting' | 'live' | 'exited' | 'error'>('connecting');
+  const [actualCwd, setActualCwd] = useState<string>(launchCwd.current);
+  const [isInteractivePty, setIsInteractivePty] = useState(true);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -170,35 +173,66 @@ export function InteractiveTerminalPane() {
 
     let termId: string | null = null;
     let alive = true;
+    // Buffer early terminal_data/exit events by id until openTerminal resolves
+    const earlyData = new Map<string, string[]>();
+    const earlyExit = new Map<string, number>();
+    // Serialize writes in FIFO order so rapid typing never reorders across HTTP POSTs
+    let writeQueue: Promise<unknown> = Promise.resolve();
+
+    const handleExit = (code: number) => {
+      setStatus('exited');
+      term.writeln(`\r\n\x1b[90m[Process exited with code ${code}]\x1b[0m`);
+    };
 
     const unsub = controller.subscribeTerminal((ev) => {
-      if (!alive || !termId || ev.terminalId !== termId) return;
-      if (ev.type === 'data') term.write(ev.data);
-      else if (ev.type === 'exit') {
-        setStatus('exited');
-        term.writeln(`\r\n\x1b[90m[Process exited with code ${ev.code}]\x1b[0m`);
+      if (!alive) return;
+      if (!termId) {
+        if (ev.type === 'data') {
+          const list = earlyData.get(ev.terminalId) ?? [];
+          list.push(ev.data);
+          earlyData.set(ev.terminalId, list);
+        } else if (ev.type === 'exit') {
+          earlyExit.set(ev.terminalId, ev.code);
+        }
+        return;
       }
+      if (ev.terminalId !== termId) return;
+      if (ev.type === 'data') term.write(ev.data);
+      else if (ev.type === 'exit') handleExit(ev.code);
     });
 
     const onData = term.onData((data) => {
-      if (termId) void client.writeTerminal(termId, data);
+      if (!termId) return;
+      const targetId = termId;
+      writeQueue = writeQueue.then(() => client.writeTerminal(targetId, data)).catch(() => {});
     });
 
     const ro = new ResizeObserver(() => {
       fitAddon.fit();
-      if (termId) void client.resizeTerminal(termId, term.cols, term.rows);
+      if (termId) void client.resizeTerminal(termId, term.cols, term.rows).catch(() => {});
     });
     ro.observe(container);
 
     void client
-      .openTerminal(cwd, term.cols, term.rows)
+      .openTerminal(launchCwd.current, term.cols, term.rows)
       .then((opened) => {
         if (!alive) {
-          void client.closeTerminal(opened.id);
+          void client.closeTerminal(opened.id).catch(() => {});
           return;
         }
         termId = opened.id;
+        setActualCwd(opened.cwd);
+        setIsInteractivePty(opened.interactive);
         setStatus('live');
+        const buffered = earlyData.get(opened.id);
+        if (buffered) {
+          for (const chunk of buffered) term.write(chunk);
+        }
+        if (earlyExit.has(opened.id)) {
+          handleExit(earlyExit.get(opened.id)!);
+        }
+        earlyData.clear();
+        earlyExit.clear();
         term.focus();
       })
       .catch((err) => {
@@ -212,17 +246,23 @@ export function InteractiveTerminalPane() {
       unsub();
       onData.dispose();
       ro.disconnect();
-      if (termId) void client.closeTerminal(termId);
+      if (termId) void client.closeTerminal(termId).catch(() => {});
       term.dispose();
     };
-  }, [controller, cwd]);
+  }, [controller]);
 
   return (
     <section className="pane-surface pane-terminal-pty" aria-label="Interactive workspace terminal">
       <div className="pane-bar">
-        <span className="mono muted">{cwd}</span>
+        <span className="mono muted">{actualCwd || 'Local shell'}</span>
         <span className={`set-status-dot ${status === 'live' ? 'ok' : status === 'error' ? 'err' : 'warn'}`}>
-          {status === 'live' ? 'zsh · PTY' : status === 'connecting' ? 'Starting…' : status === 'exited' ? 'Exited' : 'Error'}
+          {status === 'live'
+            ? (isInteractivePty ? 'zsh · PTY' : 'zsh · Pipe')
+            : status === 'connecting'
+              ? 'Starting…'
+              : status === 'exited'
+                ? 'Exited'
+                : 'Error'}
         </span>
       </div>
       {errMsg ? <div className="empty-note" style={{ padding: 20 }}>{errMsg}</div> : <div ref={hostRef} className="xterm-host" />}
@@ -233,27 +273,41 @@ export function InteractiveTerminalPane() {
 /** Real git status and unified diff pane for the active agent's working directory. */
 export function GitDiffPane() {
   const { controller, vm } = usePong();
-  const session = vm.activeSession;
+  const sessionId = vm.activeSession?.id ?? null;
+  const diffEpoch = sessionId ? (vm.diffEpochBySession[sessionId] ?? 0) : 0;
   const [diff, setDiff] = useState<GitDiffResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const loadDiff = useCallback(async () => {
     const client = controller.getClient();
-    if (!client || !session) return;
+    if (!client || !sessionId) {
+      setDiff(null);
+      setError(null);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setError(null);
     try {
-      const res = await client.getDiff(session.id);
+      const res = await client.getDiff(sessionId);
+      if (seq !== reqSeqRef.current) return;
       setDiff(res);
       setSelectedPath((prev) => (prev && res.files.some((f) => f.path === prev) ? prev : (res.files[0]?.path ?? null)));
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      setDiff(null);
+      setError(err instanceof Error ? err.message : 'Failed to read git diff.');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [controller, session]);
+  }, [controller, sessionId]);
 
   useEffect(() => {
     void loadDiff();
-  }, [loadDiff, session?.updatedAt]);
+  }, [loadDiff, diffEpoch]);
 
   const activeFile = diff?.files.find((f) => f.path === selectedPath) ?? diff?.files[0];
 
@@ -261,14 +315,22 @@ export function GitDiffPane() {
     <section className="pane-surface pane-diff" aria-label="Git diff">
       <div className="pane-bar">
         <span className="mono">
-          {diff?.isGitRepo ? `${diff.branch || 'HEAD'} · ${diff.dirtyCount} changed` : 'Not a git repository'}
+          {error
+            ? 'Diff unavailable'
+            : diff?.isGitRepo
+              ? `${diff.branch || 'HEAD'} · ${diff.dirtyCount} changed`
+              : diff
+                ? 'Not a git repository'
+                : 'Git Diff'}
         </span>
-        <button className="compact-btn" type="button" disabled={loading} onClick={() => void loadDiff()}>
+        <button className="compact-btn" type="button" disabled={loading || !sessionId} onClick={() => void loadDiff()}>
           {loading ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
 
-      {diff && diff.files.length > 0 ? (
+      {error ? (
+        <div className="empty-note" style={{ padding: '24px 20px' }}>{error}</div>
+      ) : diff && diff.files.length > 0 ? (
         <>
           <div className="diff-files" role="tablist" aria-label="Modified files">
             {diff.files.map((f) => (
@@ -302,17 +364,29 @@ export function GitDiffPane() {
         </>
       ) : (
         <div className="empty-note" style={{ padding: '24px 20px' }}>
-          {loading ? 'Reading git diff…' : 'Working tree is clean.'}
+          {loading
+            ? 'Reading git diff…'
+            : !diff
+              ? 'Select an agent to inspect its working tree.'
+              : !diff.isGitRepo
+                ? 'This directory is not a git repository.'
+                : diff.dirtyCount > 0
+                  ? `${diff.dirtyCount} changed ${diff.dirtyCount === 1 ? 'file' : 'files'} (binary or non-text preview unavailable).`
+                  : 'Working tree is clean.'}
         </div>
       )}
     </section>
   );
 }
 
-/** Real local dev-server or URL preview pane. */
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])$/i;
+
+/** Real local dev-server preview pane (restricted to loopback hosts and blocking Pong/daemon origins). */
 export function LocalPreviewPane() {
+  const { controller } = usePong();
   const [urlInput, setUrlInput] = useState('http://127.0.0.1:3000');
   const [activeUrl, setActiveUrl] = useState('http://127.0.0.1:3000');
+  const [urlError, setUrlError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
 
   const navigate = (e: React.FormEvent) => {
@@ -320,9 +394,29 @@ export function LocalPreviewPane() {
     const raw = urlInput.trim();
     if (!raw) return;
     const normalized = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
-    setUrlInput(normalized);
-    setActiveUrl(normalized);
-    setNonce((n) => n + 1);
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        setUrlError('Only http:// or https:// loopback preview URLs are supported.');
+        return;
+      }
+      if (!LOOPBACK_HOST_RE.test(parsed.hostname)) {
+        setUrlError('Preview is restricted to local loopback dev servers (127.0.0.1 or localhost).');
+        return;
+      }
+      const selfOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      const daemonOrigin = controller.getClient()?.getOrigin() ?? '';
+      if (parsed.origin === selfOrigin || (daemonOrigin && parsed.origin === daemonOrigin)) {
+        setUrlError('Cannot preview Pong’s own UI or local daemon origin inside the preview frame.');
+        return;
+      }
+      setUrlError(null);
+      setUrlInput(parsed.toString());
+      setActiveUrl(parsed.toString());
+      setNonce((n) => n + 1);
+    } catch {
+      setUrlError('Enter a valid local URL (for example http://127.0.0.1:3000).');
+    }
   };
 
   return (
@@ -338,13 +432,17 @@ export function LocalPreviewPane() {
         <button className="compact-btn" type="submit">Go</button>
         <button className="compact-btn" type="button" onClick={() => setNonce((n) => n + 1)}>Reload</button>
       </form>
-      <iframe
-        key={`${activeUrl}-${nonce}`}
-        className="browser-frame"
-        src={activeUrl}
-        title="Local preview"
-        sandbox="allow-scripts allow-forms allow-same-origin"
-      />
+      {urlError ? (
+        <div className="empty-note" style={{ padding: '24px 20px' }}>{urlError}</div>
+      ) : (
+        <iframe
+          key={`${activeUrl}-${nonce}`}
+          className="browser-frame"
+          src={activeUrl}
+          title="Local preview"
+          sandbox="allow-scripts allow-forms"
+        />
+      )}
     </section>
   );
 }

@@ -1,84 +1,102 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PongController } from './pongController';
-import type { BootstrapPayload, DaemonClient, DaemonEvent } from './daemonClient';
+import type { BootstrapPayload, DaemonClient, DaemonEvent, SubscribeCallbacks } from './daemonClient';
 
 function makeStubClient(boot: BootstrapPayload) {
   let listener: ((ev: DaemonEvent) => void) | null = null;
+  let cbs: SubscribeCallbacks | undefined;
   const client = {
     bootstrap: vi.fn(async () => boot),
-    subscribe: vi.fn((cb: (ev: DaemonEvent) => void) => {
+    subscribe: vi.fn((cb: (ev: DaemonEvent) => void, callbacks?: SubscribeCallbacks) => {
       listener = cb;
+      cbs = callbacks;
       return () => {
         listener = null;
       };
     }),
+    sendPrompt: vi.fn(async () => ({ started: true })),
+    updateSession: vi.fn(async () => ({ session: boot.state.sessions[0] })),
   } as unknown as DaemonClient;
   return {
     client,
     emit: (ev: DaemonEvent) => listener?.(ev),
+    triggerReconnect: () => cbs?.onOpen?.(true),
+  };
+}
+
+function makeSession(id: string, name: string) {
+  return {
+    id,
+    projectId: `p-${id}`,
+    projectName: name,
+    name,
+    provider: 'claude' as const,
+    model: 'claude-sonnet-4-6',
+    cwd: `/tmp/${name}`,
+    branch: 'main',
+    permissionMode: 'acceptEdits' as const,
+    thinkingEffort: 'medium' as const,
+    backgroundIndex: 3,
+    status: 'ready' as const,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    tokenUsage: { input: 0, cached: 0, output: 0, reasoning: 0, contextMax: 200000 },
+    costUsd: 0,
+    messages: [],
+    toolEvents: [],
+  };
+}
+
+function makeBoot(sessions: ReturnType<typeof makeSession>[]): BootstrapPayload {
+  return {
+    state: {
+      version: 2,
+      profile: {
+        userName: 'Alice Dev',
+        userEmail: 'alice@example.com',
+        onboardingCompleted: sessions.length > 0,
+        defaultProvider: 'claude',
+        defaultModel: 'claude-sonnet-4-6',
+        defaultPermissionMode: 'acceptEdits',
+        providerPaths: {},
+      },
+      projects: [],
+      sessions,
+      approvals: [],
+      auditTrail: [],
+      customMcpServers: [],
+      disabledMcpIds: [],
+    },
+    discovery: {
+      providers: [],
+      discoveredProjects: [],
+      discoveredMcpServers: [],
+      resumableSessions: [],
+      hasNativePty: true,
+      homeDir: '/Users/alice',
+    },
+    auditVerification: { valid: true, checkedCount: 0 },
+    runningSessionIds: [],
   };
 }
 
 describe('PongController', () => {
-  it('hydrates with zero fake agents on first launch and processes streaming SSE events', async () => {
-    const boot: BootstrapPayload = {
-      state: {
-        version: 2,
-        profile: {
-          userName: 'Alice Dev',
-          userEmail: 'alice@example.com',
-          onboardingCompleted: true,
-          defaultProvider: 'claude',
-          defaultModel: 'claude-sonnet-4-6',
-          defaultPermissionMode: 'acceptEdits',
-          providerPaths: {},
-        },
-        projects: [],
-        sessions: [
-          {
-            id: 's-1',
-            projectId: 'p-1',
-            projectName: 'api-server',
-            name: 'api-server',
-            provider: 'claude',
-            model: 'claude-sonnet-4-6',
-            cwd: '/tmp/api-server',
-            branch: 'main',
-            permissionMode: 'acceptEdits',
-            thinkingEffort: 'medium',
-            backgroundIndex: 3,
-            status: 'ready',
-            createdAt: '2026-01-01T00:00:00.000Z',
-            updatedAt: '2026-01-01T00:00:00.000Z',
-            tokenUsage: { input: 0, cached: 0, output: 0, reasoning: 0, contextMax: 200000 },
-            costUsd: 0,
-            messages: [],
-            toolEvents: [],
-          },
-        ],
-        approvals: [],
-        auditTrail: [],
-        customMcpServers: [],
-        disabledMcpIds: [],
-      },
-      discovery: {
-        providers: [],
-        discoveredProjects: [],
-        discoveredMcpServers: [],
-        resumableSessions: [],
-        hasNativePty: true,
-        homeDir: '/Users/alice',
-      },
-      auditVerification: { valid: true, checkedCount: 0 },
-      runningSessionIds: [],
-    };
-
-    const { client, emit } = makeStubClient(boot);
+  it('processes streaming SSE events, deduplicates tool_start by toolId, and isolates drafts per session', async () => {
+    const boot = makeBoot([makeSession('s-1', 'alpha'), makeSession('s-2', 'beta')]);
+    const { client, emit, triggerReconnect } = makeStubClient(boot);
     const ctrl = new PongController(client);
     await ctrl.init();
 
     expect(ctrl.getSnapshot().hydrated).toBe(true);
     expect(ctrl.getSnapshot().activeSession?.id).toBe('s-1');
+
+    // Drafts stay isolated per session
+    ctrl.updateComposer({ draft: 'Draft for alpha' });
+    ctrl.selectSession('s-2');
+    expect(ctrl.getSnapshot().composer.draft).toBe('');
+    ctrl.updateComposer({ draft: 'Draft for beta' });
+    ctrl.selectSession('s-1');
+    expect(ctrl.getSnapshot().composer.draft).toBe('Draft for alpha');
 
     // Stream deltas concatenate into a single streaming assistant message
     emit({ type: 'delta', sessionId: 's-1', text: 'Hello ' });
@@ -88,10 +106,11 @@ describe('PongController', () => {
     expect(msgs[0]?.text).toBe('Hello world!');
     expect(msgs[0]?.streaming).toBe(true);
 
-    // Tool events track live start/end
+    // Duplicate tool_start for same toolId updates in place rather than duplicating
+    emit({ type: 'tool_start', sessionId: 's-1', toolId: 't-1', toolName: 'Bash', summary: 'Bash' });
     emit({ type: 'tool_start', sessionId: 's-1', toolId: 't-1', toolName: 'Bash', summary: 'npm test' });
     expect(ctrl.getSnapshot().activeSession?.toolEvents).toHaveLength(1);
-    expect(ctrl.getSnapshot().activeSession?.toolEvents[0]?.status).toBe('running');
+    expect(ctrl.getSnapshot().activeSession?.toolEvents[0]?.summary).toBe('npm test');
 
     // Approval request increments pendingApprovalsCount
     emit({
@@ -104,7 +123,7 @@ describe('PongController', () => {
         toolName: 'Bash',
         summary: 'Run rm -rf dist',
         command: 'rm -rf dist',
-        cwd: '/tmp/api-server',
+        cwd: '/tmp/alpha',
         actionSha256: 'abc1234567890000',
         risks: [{ kind: 'destructive', label: 'Destructive file removal' }],
         status: 'pending',
@@ -112,6 +131,11 @@ describe('PongController', () => {
       },
     });
     expect(ctrl.getSnapshot().pendingApprovalsCount).toBe(1);
+
+    // Reconnect triggers a resync from daemon
+    const callsBefore = (client.bootstrap as ReturnType<typeof vi.fn>).mock.calls.length;
+    triggerReconnect();
+    expect((client.bootstrap as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(callsBefore);
 
     // Terminal events forward to subscribed listeners
     const termEvents: string[] = [];
@@ -124,38 +148,27 @@ describe('PongController', () => {
     ctrl.dispose();
   });
 
+  it('restores draft on sendPrompt failure and rolls back updateSession on PATCH error', async () => {
+    const boot = makeBoot([makeSession('s-1', 'alpha')]);
+    const { client } = makeStubClient(boot);
+    (client.sendPrompt as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('CLI missing'));
+    (client.updateSession as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('Unsupported mode'));
+
+    const ctrl = new PongController(client);
+    await ctrl.init();
+
+    ctrl.updateComposer({ draft: 'Keep this prompt' });
+    const ok = await ctrl.sendPrompt('Keep this prompt');
+    expect(ok).toBe(false);
+    expect(ctrl.getSnapshot().composer.draft).toBe('Keep this prompt');
+
+    await expect(ctrl.updateSession('s-1', { permissionMode: 'plan' })).rejects.toThrow(/Unsupported mode/);
+    expect(ctrl.getSnapshot().activeSession?.permissionMode).toBe('acceptEdits');
+    ctrl.dispose();
+  });
+
   it('starts cleanly with zero sessions when onboarding has not run', async () => {
-    const emptyBoot: BootstrapPayload = {
-      state: {
-        version: 2,
-        profile: {
-          userName: 'New User',
-          userEmail: '',
-          onboardingCompleted: false,
-          defaultProvider: 'claude',
-          defaultModel: 'claude-sonnet-4-6',
-          defaultPermissionMode: 'acceptEdits',
-          providerPaths: {},
-        },
-        projects: [],
-        sessions: [],
-        approvals: [],
-        auditTrail: [],
-        customMcpServers: [],
-        disabledMcpIds: [],
-      },
-      discovery: {
-        providers: [],
-        discoveredProjects: [],
-        discoveredMcpServers: [],
-        resumableSessions: [],
-        hasNativePty: true,
-        homeDir: '/Users/new',
-      },
-      auditVerification: { valid: true, checkedCount: 0 },
-      runningSessionIds: [],
-    };
-    const { client } = makeStubClient(emptyBoot);
+    const { client } = makeStubClient(makeBoot([]));
     const ctrl = new PongController(client);
     await ctrl.init();
     const vm = ctrl.getSnapshot();

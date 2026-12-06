@@ -38,16 +38,25 @@ function bundleLocalOrtWasm(): Plugin {
   };
 }
 
-/** Starts pongd in dev mode and injects its loopback URL & per-launch token into the localhost page. */
+/**
+ * Starts pongd in standalone localhost dev mode and injects its loopback URL & per-launch token.
+ * Skipped when `PONG_NO_DEV_DAEMON=1` (Electron dev mode supplies its own daemon via preload IPC).
+ */
 function pongLocalDaemonDev(): Plugin {
+  const skipDaemon = process.env.PONG_NO_DEV_DAEMON === '1';
   let daemon: { url: string; token: string; close: () => Promise<void> } | null = null;
   let starting: Promise<{ url: string; token: string; close: () => Promise<void> }> | null = null;
+  let boundPort = 5173;
 
   const ensureDaemon = async () => {
+    if (skipDaemon) return null;
     if (daemon) return daemon;
     if (!starting) {
       const { startPongDaemon } = require('./daemon/server.cjs');
-      starting = startPongDaemon({ port: 0 }).then((d: { url: string; token: string; close: () => Promise<void> }) => {
+      starting = startPongDaemon({
+        port: 0,
+        allowedOrigins: [`http://127.0.0.1:${boundPort}`, `http://localhost:${boundPort}`],
+      }).then((d: { url: string; token: string; close: () => Promise<void> }) => {
         daemon = d;
         return d;
       });
@@ -59,7 +68,14 @@ function pongLocalDaemonDev(): Plugin {
     name: 'pong-local-daemon-dev',
     apply: 'serve',
     configureServer(server) {
-      void ensureDaemon();
+      if (skipDaemon) return;
+      server.httpServer?.once('listening', () => {
+        const addr = server.httpServer?.address();
+        if (addr && typeof addr === 'object' && addr.port) {
+          boundPort = addr.port;
+        }
+        void ensureDaemon();
+      });
       server.httpServer?.once('close', () => {
         if (daemon) {
           const d = daemon;
@@ -69,7 +85,9 @@ function pongLocalDaemonDev(): Plugin {
       });
     },
     async transformIndexHtml(html) {
+      if (skipDaemon) return html;
       const d = await ensureDaemon();
+      if (!d) return html;
       const script = `<script>window.__PONG_DEV_DAEMON__=${JSON.stringify({ url: d.url, token: d.token })};</script>`;
       return html.replace('</head>', `${script}</head>`);
     },
@@ -81,6 +99,8 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
+    strictPort: true,
+    cors: false,
   },
   worker: {
     format: 'es',

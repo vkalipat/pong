@@ -2,6 +2,7 @@
 import type {
   AgentSession,
   ApprovalCard,
+  AuditEntry,
   AuditVerification,
   GitDiffResult,
   McpProbeResult,
@@ -36,11 +37,23 @@ declare global {
   }
 }
 
+export class DaemonHttpError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'DaemonHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export interface BootstrapPayload {
   readonly state: PongState;
   readonly discovery: PongDiscovery;
   readonly auditVerification: AuditVerification;
   readonly runningSessionIds: readonly string[];
+  readonly corruptBackupPath?: string;
 }
 
 export type DaemonEvent =
@@ -51,9 +64,24 @@ export type DaemonEvent =
   | { readonly type: 'tool_start'; readonly sessionId: string; readonly toolId: string; readonly toolName: string; readonly summary: string }
   | { readonly type: 'tool_end'; readonly sessionId: string; readonly toolId: string; readonly ok: boolean; readonly durationMs: number }
   | { readonly type: 'approval_request'; readonly sessionId: string; readonly approval: ApprovalCard }
-  | { readonly type: 'usage'; readonly sessionId: string; readonly usage: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; reasoningTokens?: number; contextWindow?: number; costUsd?: number } }
+  | { readonly type: 'approval_resolved'; readonly sessionId: string; readonly approvalId: string; readonly reason: string }
+  | {
+      readonly type: 'usage';
+      readonly sessionId: string;
+      readonly usage: {
+        inputTokens?: number;
+        cachedInputTokens?: number;
+        outputTokens?: number;
+        reasoningTokens?: number;
+        contextWindow?: number;
+        costUsd?: number;
+        isTotalSnapshot?: boolean;
+        contextOnly?: boolean;
+        compacted?: boolean;
+      };
+    }
   | { readonly type: 'error'; readonly sessionId: string; readonly message: string }
-  | { readonly type: 'turn_done'; readonly sessionId: string; readonly cancelled?: boolean }
+  | { readonly type: 'turn_done'; readonly sessionId: string; readonly cancelled?: boolean; readonly compacted?: boolean }
   | { readonly type: 'terminal_data'; readonly terminalId: string; readonly data: string }
   | { readonly type: 'terminal_exit'; readonly terminalId: string; readonly code: number };
 
@@ -83,13 +111,28 @@ export interface CreateSessionInput {
   readonly initialPreview?: string;
 }
 
+export interface SubscribeCallbacks {
+  readonly onOpen?: (isReconnect: boolean) => void;
+  readonly onError?: (closed: boolean) => void;
+}
+
 export class DaemonClient {
   private readonly url: string;
   private readonly token: string;
+  private readonly clientId: string;
 
   constructor(bridge: DaemonBridge) {
     this.url = bridge.url.replace(/\/+$/, '');
     this.token = bridge.token;
+    this.clientId = `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  getOrigin(): string {
+    try {
+      return new URL(this.url).origin;
+    } catch {
+      return this.url;
+    }
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -97,19 +140,32 @@ export class DaemonClient {
       method,
       headers: {
         'x-pong-token': this.token,
+        'x-pong-client-id': this.clientId,
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+      const rec = data as { error?: string; code?: string };
+      throw new DaemonHttpError(rec.error || `Request failed (${res.status})`, res.status, rec.code);
     }
     return data as T;
   }
 
-  subscribe(onEvent: (ev: DaemonEvent) => void): () => void {
-    const es = new EventSource(`${this.url}/api/events?token=${encodeURIComponent(this.token)}`);
+  subscribe(onEvent: (ev: DaemonEvent) => void, callbacks?: SubscribeCallbacks): () => void {
+    const es = new EventSource(
+      `${this.url}/api/events?token=${encodeURIComponent(this.token)}&clientId=${encodeURIComponent(this.clientId)}`,
+    );
+    let openedOnce = false;
+    es.onopen = () => {
+      const isReconnect = openedOnce;
+      openedOnce = true;
+      callbacks?.onOpen?.(isReconnect);
+    };
+    es.onerror = () => {
+      callbacks?.onError?.(es.readyState === EventSource.CLOSED);
+    };
     es.onmessage = (ev) => {
       try {
         onEvent(JSON.parse(ev.data) as DaemonEvent);
@@ -148,7 +204,7 @@ export class DaemonClient {
     return this.request('DELETE', `/api/projects/${encodeURIComponent(id)}`);
   }
 
-  createSession(input: CreateSessionInput): Promise<{ session: AgentSession; project: ProjectInfo }> {
+  createSession(input: CreateSessionInput): Promise<{ session: AgentSession; project?: ProjectInfo; existing?: boolean }> {
     return this.request('POST', '/api/sessions', input);
   }
 
@@ -159,8 +215,9 @@ export class DaemonClient {
     return this.request('PATCH', `/api/sessions/${encodeURIComponent(id)}`, patch);
   }
 
-  deleteSession(id: string): Promise<{ deleted: string }> {
-    return this.request('DELETE', `/api/sessions/${encodeURIComponent(id)}`);
+  deleteSession(id: string, opts?: { force?: boolean }): Promise<{ deleted: string }> {
+    const suffix = opts?.force ? '?force=true' : '';
+    return this.request('DELETE', `/api/sessions/${encodeURIComponent(id)}${suffix}`);
   }
 
   sendPrompt(sessionId: string, text: string): Promise<{ started: boolean }> {
@@ -183,7 +240,11 @@ export class DaemonClient {
     return this.request('GET', `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(query)}`);
   }
 
-  respondApproval(approvalId: string, decision: 'allow' | 'allow-session' | 'deny', note?: string): Promise<{ approval: ApprovalCard; delivered: boolean }> {
+  respondApproval(
+    approvalId: string,
+    decision: 'allow' | 'allow-session' | 'deny',
+    note?: string,
+  ): Promise<{ approval: ApprovalCard; delivered: boolean }> {
     return this.request('POST', `/api/approvals/${encodeURIComponent(approvalId)}/respond`, { decision, note });
   }
 
@@ -219,7 +280,7 @@ export class DaemonClient {
     return this.request('DELETE', `/api/terminal/${encodeURIComponent(terminalId)}`);
   }
 
-  verifyAudit(): Promise<AuditVerification> {
+  verifyAudit(): Promise<AuditVerification & { readonly auditTrail?: readonly AuditEntry[] }> {
     return this.request('GET', '/api/audit/verify');
   }
 }

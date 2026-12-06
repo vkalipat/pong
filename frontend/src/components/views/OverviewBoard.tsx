@@ -66,9 +66,10 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
   }, [approvals]);
 
   const livePendingCount = pendingCards.length;
+  const chainVerified = Boolean(vm.auditVerification.verified);
   const chainValid = vm.auditVerification.valid;
-  const summaryTone = !chainValid ? 'rose' : livePendingCount > 0 ? 'amber' : 'green';
-  const chainSummary = chainValid ? 'Chain intact' : 'Chain broken';
+  const summaryTone = !chainVerified ? 'amber' : !chainValid ? 'rose' : livePendingCount > 0 ? 'amber' : 'green';
+  const chainSummary = !chainVerified ? 'Not verified' : chainValid ? 'Chain intact' : 'Chain broken';
 
   const tabWrapRef = useRef<HTMLDivElement>(null);
   const tabBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -126,8 +127,10 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
   const launchPreset = async (presetId: string) => {
     const preset = WORKFLOW_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
+    // Never launch a new agent inside another agent's disposable git worktree; target its owning repo instead
     const targetCwd =
-      vm.activeSession?.cwd ||
+      vm.activeSession?.repoRoot ||
+      (!vm.activeSession?.worktreePath ? vm.activeSession?.cwd : undefined) ||
       projects[0]?.path ||
       vm.discovery.discoveredProjects[0]?.path ||
       vm.discovery.homeDir;
@@ -135,18 +138,25 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
       onOpenLaunchAgent(undefined, 'new');
       return;
     }
-    const created = await controller.createSession({
-      cwd: targetCwd,
-      name: preset.name,
-      displayTitle: preset.name,
-      provider: vm.state.profile.defaultProvider,
-      model: vm.state.profile.defaultModel,
-      thinkingEffort: preset.effort,
-      permissionMode: preset.permissionMode,
-    });
-    if (created) {
-      onOpenAgentChat(created.id);
-      void controller.sendPrompt(preset.starterPrompt, created.id);
+    const provider = vm.state.profile.defaultProvider;
+    const perm = provider === 'agy' && preset.permissionMode === 'ask' ? 'acceptEdits' : preset.permissionMode;
+    try {
+      const created = await controller.createSession({
+        cwd: targetCwd,
+        name: preset.name,
+        displayTitle: preset.name,
+        provider,
+        model: vm.state.profile.defaultModel,
+        thinkingEffort: preset.effort,
+        permissionMode: perm,
+      });
+      if (created) {
+        onOpenAgentChat(created.id);
+        void controller.sendPrompt(preset.starterPrompt, created.id);
+      }
+    } catch (err) {
+      controller.updateComposer({});
+      window.alert(err instanceof Error ? err.message : 'Failed to launch preset agent.');
     }
   };
 
@@ -268,6 +278,11 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
         aria-labelledby={`${uid}-tab-${section}`}
         className="ov-body"
       >
+        {vm.lastNotice && (
+          <div className="empty-note" style={{ margin: '0 auto 14px', maxWidth: 920 }} role="status">
+            {vm.lastNotice}
+          </div>
+        )}
         <div className="ov-inner">
           {section === 'approvals' && (
             <div className="ov-queue">
@@ -334,20 +349,22 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
                     );
                     const providerInfo = vm.discovery.providers.find((p) => p.id === s.provider);
                     const models = providerInfo?.models ?? [];
-                    const modelIdx = Math.max(0, models.findIndex((m) => m.id === s.model));
+                    const foundModelIdx = models.findIndex((m) => m.id === s.model);
+                    const currentModelLabel = foundModelIdx >= 0 ? (models[foundModelIdx]?.label ?? s.model) : s.model;
                     const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === s.thinkingEffort));
                     const draft = directives[s.id] ?? '';
 
                     const cycleModel = () => {
-                      if (models.length < 2) return;
-                      const next = models[(modelIdx + 1) % models.length]!;
-                      void controller.updateSession(s.id, { model: next.id });
+                      if (models.length === 0) return;
+                      const nextIdx = foundModelIdx >= 0 ? (foundModelIdx + 1) % models.length : 0;
+                      const next = models[nextIdx]!;
+                      void controller.updateSession(s.id, { model: next.id }).catch(() => {});
                     };
 
                     const cycleEffort = () => {
                       const nextIdx = (effortIdx + 1) % THINKING_EFFORTS.length;
                       triggerEffortHaptic(nextIdx);
-                      void controller.updateSession(s.id, { thinkingEffort: THINKING_EFFORTS[nextIdx]!.id });
+                      void controller.updateSession(s.id, { thinkingEffort: THINKING_EFFORTS[nextIdx]!.id }).catch(() => {});
                     };
 
                     const submitDirective = (e: FormEvent) => {
@@ -404,7 +421,7 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent }: OverviewBo
                               title="Switch model"
                               onClick={cycleModel}
                             >
-                              {shortModelLabel(models[modelIdx]?.label ?? s.model)}
+                              {shortModelLabel(currentModelLabel)}
                             </button>
                             <button
                               type="button"

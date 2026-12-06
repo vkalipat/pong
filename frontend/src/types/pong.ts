@@ -175,6 +175,8 @@ export interface ApprovalCard {
   readonly command?: string;
   readonly paths?: readonly string[];
   readonly inputPreview?: string;
+  readonly inputTruncated?: boolean;
+  readonly allowSessionAllowed?: boolean;
   readonly risks: readonly RiskFlag[];
   readonly actionSha256: string;
   readonly cwd: string;
@@ -203,6 +205,7 @@ export interface AuditEntry {
 export interface AuditVerification {
   readonly valid: boolean;
   readonly checkedCount: number;
+  readonly verified?: boolean;
   readonly brokenAtSeq?: number;
   readonly reason?: string;
 }

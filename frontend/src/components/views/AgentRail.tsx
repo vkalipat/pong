@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type Keyboard
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
 import { usePong } from '../../lib/pongController';
+import { DaemonHttpError } from '../../lib/daemonClient';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { PongLogo } from '../PongLogo';
@@ -381,7 +382,21 @@ export function AgentRail({
                                 aria-label={`Remove ${title}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void controller.deleteSession(s.id);
+                                  const msg = s.worktreePath
+                                    ? `Remove "${title}" and its isolated git worktree (${s.branch || s.worktreePath})?`
+                                    : `Remove agent "${title}" from Pong? (Your repository files stay untouched.)`;
+                                  if (!window.confirm(msg)) return;
+                                  void controller.deleteSession(s.id).catch((err) => {
+                                    if (err instanceof DaemonHttpError && err.code === 'DIRTY_WORKTREE') {
+                                      if (window.confirm(`"${title}" has uncommitted changes in its git worktree. Permanently discard them and remove the agent?`)) {
+                                        void controller.deleteSession(s.id, { force: true }).catch((forceErr) => {
+                                          window.alert(forceErr instanceof Error ? forceErr.message : 'Failed to remove agent.');
+                                        });
+                                      }
+                                    } else {
+                                      window.alert(err instanceof Error ? err.message : 'Failed to remove agent.');
+                                    }
+                                  });
                                 }}
                               >
                                 ×

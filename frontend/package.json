@@ -8,6 +8,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "dev:electron": "PONG_NO_DEV_DAEMON=1 vite --strictPort",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
@@ -17,7 +18,7 @@
     "app:icon": "node scripts/build-mac-icon.mjs",
     "app:native": "node scripts/build-mac-native.mjs",
     "app:dev": "npm run app:native && PONG_DEV_URL=http://127.0.0.1:5173 electron electron/main.cjs",
-    "app:dmg": "npm run build && npm run app:native && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64"
+    "app:dmg": "npm run build && PONG_TARGET_ARCH=arm64 npm run app:native && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64"
   },
   "build": {
     "appId": "sh.pong.desktop",

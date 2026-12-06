@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { usePong } from '../../lib/pongController';
-import { PERMISSION_MODES } from '../../lib/pongCatalog';
+import { permissionModesForProvider } from '../../lib/pongCatalog';
 import type { McpProbeResult, PermissionMode, ProviderId } from '../../types/pong';
 import { PongLogo } from '../PongLogo';
 import { PixelSelect } from '../widgets/PixelGridPopover';
@@ -38,8 +38,14 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
       'claude',
   );
   const provInfo = providers.find((p) => p.id === defaultProvider);
-  const [defaultModel, setDefaultModel] = useState(provInfo?.models[0]?.id || profile.defaultModel);
-  const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>(profile.defaultPermissionMode);
+  const initialDefaultModel =
+    profile.defaultModel && provInfo?.models.some((m) => m.id === profile.defaultModel)
+      ? profile.defaultModel
+      : (provInfo?.models[0]?.id || profile.defaultModel);
+  const [defaultModel, setDefaultModel] = useState(initialDefaultModel);
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>(
+    defaultProvider === 'agy' && profile.defaultPermissionMode === 'ask' ? 'acceptEdits' : profile.defaultPermissionMode,
+  );
 
   const [pinnedPaths, setPinnedPaths] = useState<string[]>(() => {
     if (projects.length > 0) return projects.map((p) => p.path);
@@ -51,8 +57,27 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
   const [mcpProbes, setMcpProbes] = useState<Record<string, McpProbeResult | 'testing'>>({});
   const [startMode, setStartMode] = useState<'fresh' | 'resume' | 'empty'>('fresh');
   const [selectedResumeId, setSelectedResumeId] = useState<string>(resumableSessions[0]?.cliSessionId ?? '');
+  const [resumableLoading, setResumableLoading] = useState(false);
   const [isolateWorktree, setIsolateWorktree] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [finishErr, setFinishErr] = useState<string | null>(null);
+
+  // Opt-in fetch of resumable CLI sessions only when the user reaches Step 4
+  useEffect(() => {
+    if (step !== 'launch') return;
+    if (resumableSessions.length > 0) {
+      if (!selectedResumeId && resumableSessions[0]) setSelectedResumeId(resumableSessions[0].cliSessionId);
+      return;
+    }
+    setResumableLoading(true);
+    void controller
+      .loadResumableCliSessions()
+      .then((list) => {
+        if (list[0]) setSelectedResumeId((prev) => prev || list[0]!.cliSessionId);
+      })
+      .catch(() => {})
+      .finally(() => setResumableLoading(false));
+  }, [step, controller, resumableSessions, selectedResumeId]);
 
   const stepIdx = STEPS.findIndex((s) => s.id === step);
   const stepWrapRef = useRef<HTMLDivElement>(null);
@@ -121,47 +146,96 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
     const srv = vm.allMcpServers.find((m) => m.id === id);
     if (!srv) return;
     setMcpProbes((prev) => ({ ...prev, [id]: 'testing' }));
-    const res = await controller.testMcp(srv);
-    setMcpProbes((prev) => ({ ...prev, [id]: res }));
+    try {
+      const res = await controller.testMcp(srv);
+      setMcpProbes((prev) => ({ ...prev, [id]: res }));
+    } catch (err) {
+      setMcpProbes((prev) => ({
+        ...prev,
+        [id]: { status: 'err', label: 'Failed', detail: err instanceof Error ? err.message : 'Probe failed.' },
+      }));
+    }
   };
 
-  const finishSetup = async (skip = false) => {
+  const dismissWithoutChanges = async () => {
     setSaving(true);
+    setFinishErr(null);
     try {
+      if (!profile.onboardingCompleted) {
+        await controller.updateProfile({ onboardingCompleted: true });
+      }
+      onClose();
+    } catch (err) {
+      setFinishErr(err instanceof Error ? err.message : 'Could not save setup state.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const primaryProjectPath = pinnedPaths[0] || '';
+  const primaryProjectInfo = useMemo(
+    () => [...projects, ...discoveredProjects].find((p) => p.path === primaryProjectPath),
+    [projects, discoveredProjects, primaryProjectPath],
+  );
+  const primaryCanWorktree = Boolean(primaryProjectInfo?.isGitRepo);
+
+  const finishSetup = async () => {
+    setSaving(true);
+    setFinishErr(null);
+    try {
+      const permMode = defaultProvider === 'agy' && defaultPermissionMode === 'ask' ? 'acceptEdits' : defaultPermissionMode;
+
+      // Validate before mutating onboarding completion
+      if (startMode === 'fresh') {
+        if (!provInfo?.available) {
+          throw new Error(`${provInfo?.label || defaultProvider} CLI is not installed on PATH. Pick an available engine or choose "Open clean workspace".`);
+        }
+        if (!primaryProjectPath && !homeDir) {
+          throw new Error('Select at least one project folder or choose "Open clean workspace".');
+        }
+      }
+      if (startMode === 'resume' && !selectedResumeId) {
+        throw new Error('Select a local CLI session to resume, or switch to another start mode.');
+      }
+
+      // Sync pinned projects (add new pins and remove un-pinned projects)
+      const desiredSet = new Set(pinnedPaths);
+      for (const existing of projects) {
+        if (!desiredSet.has(existing.path)) {
+          await controller.removeProject(existing.id);
+        }
+      }
+      for (const p of pinnedPaths) {
+        await controller.addProject(p);
+      }
+
+      if (startMode === 'resume' && selectedResumeId) {
+        const match = resumableSessions.find((s) => s.cliSessionId === selectedResumeId);
+        if (!match) throw new Error('Selected CLI session is no longer available.');
+        const imported = await controller.importCliSession(match);
+        if (imported) onLaunched?.(imported.id);
+      } else if (startMode === 'fresh') {
+        const targetCwd = primaryProjectPath || homeDir;
+        const created = await controller.createSession({
+          cwd: targetCwd,
+          provider: defaultProvider,
+          model: defaultModel,
+          permissionMode: permMode,
+          isolateWorktree: Boolean(isolateWorktree && primaryCanWorktree),
+        });
+        if (created) onLaunched?.(created.id);
+      }
+
       await controller.updateProfile({
         userName: userName.trim() || profile.userName,
         defaultProvider,
         defaultModel,
-        defaultPermissionMode,
+        defaultPermissionMode: permMode,
         onboardingCompleted: true,
       });
-
-      if (!skip) {
-        for (const p of pinnedPaths) {
-          await controller.addProject(p).catch(() => null);
-        }
-
-        if (startMode === 'resume' && selectedResumeId) {
-          const match = resumableSessions.find((s) => s.cliSessionId === selectedResumeId);
-          if (match) {
-            const imported = await controller.importCliSession(match);
-            if (imported) onLaunched?.(imported.id);
-          }
-        } else if (startMode === 'fresh') {
-          const targetCwd = pinnedPaths[0] || discoveredProjects[0]?.path || homeDir;
-          if (targetCwd && provInfo?.available) {
-            const created = await controller.createSession({
-              cwd: targetCwd,
-              provider: defaultProvider,
-              model: defaultModel,
-              permissionMode: defaultPermissionMode,
-              isolateWorktree,
-            });
-            if (created) onLaunched?.(created.id);
-          }
-        }
-      }
       onClose();
+    } catch (err) {
+      setFinishErr(err instanceof Error ? err.message : 'Failed to finish setup.');
     } finally {
       setSaving(false);
     }
@@ -183,9 +257,9 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
       subtitle="Personalize your local agent workspace"
       icon={<PongLogo size={26} active />}
       wide
-      onClose={() => void finishSetup(true)}
+      onClose={() => void dismissWithoutChanges()}
       headerActions={
-        <button className="compact-btn" type="button" disabled={saving} onClick={() => void finishSetup(true)}>
+        <button className="compact-btn" type="button" disabled={saving} onClick={() => void dismissWithoutChanges()}>
           Skip
         </button>
       }
@@ -274,6 +348,9 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                         setDefaultProvider(next);
                         const info = providers.find((x) => x.id === next);
                         if (info?.models[0]) setDefaultModel(info.models[0].id);
+                        if (next === 'agy' && defaultPermissionMode === 'ask') {
+                          setDefaultPermissionMode('acceptEdits');
+                        }
                       }}
                     />
                   </div>
@@ -300,7 +377,7 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                       label="Default permission mode"
                       className="set-input"
                       value={defaultPermissionMode}
-                      options={PERMISSION_MODES.map((m) => ({ value: m.id, label: m.label }))}
+                      options={permissionModesForProvider(defaultProvider).map((m) => ({ value: m.id, label: m.label }))}
                       onChange={setDefaultPermissionMode}
                     />
                   </div>
@@ -426,14 +503,16 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                 <button
                   type="button"
                   className={`ob-tool-tile${startMode === 'resume' ? ' on' : ''}`}
-                  disabled={resumableSessions.length === 0}
+                  disabled={resumableLoading || resumableSessions.length === 0}
                   onClick={() => setStartMode('resume')}
                 >
                   <span className="ob-tool-top">
                     <span className="strong">Resume CLI session</span>
                     <span className="mono">{startMode === 'resume' ? '✓' : ''}</span>
                   </span>
-                  <span className="ob-tool-sub">{resumableSessions.length} local sessions found</span>
+                  <span className="ob-tool-sub">
+                    {resumableLoading ? 'Scanning local CLI threads…' : `${resumableSessions.length} local sessions found`}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -448,7 +527,7 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                 </button>
               </div>
 
-              {startMode === 'fresh' && (
+              {startMode === 'fresh' && primaryCanWorktree && (
                 <div className="set-group">
                   <div className="set-row">
                     <span className="set-row-label">Isolate in git worktree</span>
@@ -465,6 +544,8 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                   </div>
                 </div>
               )}
+
+              {finishErr && <div className="set-note err">{finishErr}</div>}
 
               {startMode === 'resume' && resumableSessions.length > 0 && (
                 <div className="set-group">
@@ -503,7 +584,7 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
                 Next
               </button>
             ) : (
-              <button className="btn-primary" type="button" disabled={saving} onClick={() => void finishSetup(false)}>
+              <button className="btn-primary" type="button" disabled={saving} onClick={() => void finishSetup()}>
                 {saving ? 'Starting…' : 'Launch Pong'}
               </button>
             )}

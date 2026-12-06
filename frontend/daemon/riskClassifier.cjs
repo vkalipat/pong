@@ -24,9 +24,11 @@ const SENSITIVE_PATH_PATTERNS = [
 ];
 
 function isPathOutsideCwd(targetPath, cwd) {
-  if (!targetPath || !cwd || !path.isAbsolute(targetPath)) return false;
+  if (!targetPath || !cwd) return false;
   const resolvedCwd = path.resolve(cwd);
-  const resolvedTarget = path.resolve(targetPath);
+  const resolvedTarget = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(resolvedCwd, targetPath);
   return resolvedTarget !== resolvedCwd && !resolvedTarget.startsWith(`${resolvedCwd}${path.sep}`);
 }
 

@@ -51,11 +51,18 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow = null;
 let nativeHaptics = null;
 let daemonHandle = null;
+let isShuttingDown = false;
+
+function isTrustedMainFrame(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  if (!event.senderFrame || event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+  return isAllowedNavigationUrl(event.senderFrame.url || '', DEV_ORIGIN);
+}
 
 function registerDaemonInfoIpc() {
   ipcMain.on('pong:daemon-info', (event) => {
-    const senderUrl = event.senderFrame?.url || event.sender?.getURL() || '';
-    if (!isAllowedNavigationUrl(senderUrl, DEV_ORIGIN)) {
+    if (!isTrustedMainFrame(event)) {
       event.returnValue = { url: '', token: '' };
       return;
     }
@@ -87,8 +94,7 @@ function registerHapticsIpc() {
   nativeHaptics = loadNativeHaptics();
   ipcMain.on('pong:haptic', (event, pattern) => {
     if (!nativeHaptics || !isValidHapticPattern(pattern)) return;
-    const senderUrl = event.senderFrame?.url || event.sender?.getURL() || '';
-    if (!isAllowedNavigationUrl(senderUrl, DEV_ORIGIN)) return;
+    if (!isTrustedMainFrame(event)) return;
     try {
       nativeHaptics.perform(pattern);
     } catch {
@@ -345,6 +351,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     app.setName('Pong');
     daemonHandle = await startPongDaemon({
+      allowedOrigins: DEV_ORIGIN ? [DEV_ORIGIN] : [APP_ORIGIN],
       pickFolder: async () => {
         const res = await dialog.showOpenDialog(mainWindow || undefined, {
           properties: ['openDirectory'],
@@ -367,11 +374,18 @@ if (!gotLock) {
     });
   });
 
-  app.on('before-quit', () => {
-    if (daemonHandle) {
+  app.on('before-quit', (event) => {
+    if (daemonHandle && !isShuttingDown) {
+      isShuttingDown = true;
+      event.preventDefault();
       const handle = daemonHandle;
       daemonHandle = null;
-      void handle.close();
+      void Promise.race([
+        handle.close(),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]).finally(() => {
+        app.quit();
+      });
     }
   });
 

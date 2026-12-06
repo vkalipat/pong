@@ -5,41 +5,42 @@
 <h1 align="center">Pong</h1>
 
 <p align="center">
-  A local multi-agent desktop workspace for running Claude Code, Codex, and Antigravity across your projects with real interactive approvals, git worktrees, a built-in macOS terminal, and offline voice dictation.
+  A local multi-agent desktop workspace for Claude Code, Codex, and Antigravity. Run agents across local repositories with interactive approvals, git worktrees, a built-in macOS terminal, and local voice dictation.
 </p>
 
 ## Quick Start
 
-Run locally in a browser on `http://127.0.0.1:5173` (the local `pongd` daemon starts automatically inside Vite):
+Run locally in a browser on `http://127.0.0.1:5173`. Vite starts the local `pongd` daemon automatically. On macOS, run `npm run app:native` once to enable the native `forkpty` terminal instead of the pipe fallback:
 
 ```bash
 cd frontend
 npm install
+npm run app:native
 npm run dev
 ```
 
-Or build and install the native Apple Silicon macOS desktop app (`.dmg`):
+Or build and install the native Apple Silicon macOS app (`.dmg`):
 
 ```bash
 cd frontend
 npm ci
-# Optional: download the bundled Moonshine v2 Small offline voice model (~162 MB)
+# Optional: bundle Moonshine v2 Small weights (~162 MB) for offline first-use dictation
 npm run install:voice-model
 npm run app:dmg
 open ../release/Pong-0.2.0-arm64.dmg
 ```
 
-Local DMG builds use ad-hoc signing (`identity: "-"`). If moved between Macs, macOS Gatekeeper may quarantine an unsigned download until opened from Finder via right-click and **Open**. To run the Electron shell against a live Vite server, run `npm run dev` in one terminal and `npm run app:dev` in another.
+Local DMG builds use ad-hoc signing (`identity: "-"`). If moved between Macs, macOS Gatekeeper may quarantine the app until opened from Finder via right-click and **Open**. To run the Electron shell against a live Vite server with one shared daemon, run `npm run dev:electron` in one terminal and `npm run app:dev` in another.
 
-First launch opens a four-step setup wizard that inspects your installed CLIs, discovers local repositories, lists configured MCP servers with credentials stripped, and lets you launch a new agent or resume an existing Claude Code or Codex thread. You can reopen setup from **Settings > General**.
+First launch opens a four-step setup wizard. It detects local CLIs, discovers repositories, lists redacted MCP server entries, and lets you start a new agent or opt in to resume an existing Claude Code or Codex thread. You can reopen setup anytime from the **Setup** button in the Settings header.
 
 ## Capabilities
 
-1. Multi-CLI auto-detection: discovers local `claude`, `codex`, and `agy` installations from your login shell `PATH` along with available models.
-2. Live mid-turn tool approvals: hooks Claude Code `stream-json` stdio permissions and Codex `app-server` JSON-RPC approval requests so you can approve, allow for the session, or deny commands and file changes directly in Pong with local risk checks.
-3. Project-grouped rail and git worktrees: organizes sessions by local repository, supports optional isolated git worktrees under `~/.pong/worktrees/`, and lets you resume existing `~/.claude/projects` and `~/.codex/sessions` threads on demand.
-4. Built-in macOS PTY, Git Diff, and Preview tabs: press `⌘T` inside any workspace to open a real zsh terminal (`forkpty` + xterm.js), inspect live uncommitted git diffs, or preview a local dev server URL.
-5. Offline voice dictation and Force Touch haptics: bundles Moonshine v2 Small (`Workmind/moonshine-streaming-small-ONNX`) running locally in a Web Worker and triggers native macOS Force Touch alignment haptics across the reasoning effort slider.
+1. Multi-CLI auto-detection: finds local `claude`, `codex`, and `agy` binaries from your login shell `PATH`. Codex models come from `~/.codex/models_cache.json`, Antigravity models come from `agy models`, and Claude uses Pong's built-in catalog.
+2. Interactive mid-turn approvals: hooks Claude Code `stream-json` stdio permissions and Codex `app-server` JSON-RPC approvals. You can approve, allow safe calls for the session, or deny commands and edits directly in Pong with local risk checks.
+3. Project-grouped rail and git worktrees: groups sessions by repository and supports isolated git worktrees under `~/.pong/worktrees/` with dirty-worktree delete protection. Resuming `~/.claude/projects` and `~/.codex/sessions` threads stays opt-in.
+4. Built-in PTY, Git Diff, and Preview tabs: press `⌘T` in any workspace to open a zsh terminal (`forkpty` + xterm.js on macOS, pipe fallback otherwise), view uncommitted git diffs, or preview a loopback dev server.
+5. Local voice dictation and Force Touch haptics: runs Moonshine v2 Small (`Workmind/moonshine-streaming-small-ONNX`) in a Web Worker. Weights stay offline after `npm run install:voice-model`, or download on first dictation. The reasoning effort slider triggers native macOS Force Touch alignment haptics.
 
 ## Architecture
 
@@ -49,14 +50,14 @@ First launch opens a four-step setup wizard that inspects your installed CLIs, d
 | Native macOS addons | `frontend/electron/native/` | `pong_haptics.node` (`NSHapticFeedbackManager`) and `pong_pty.node` (POSIX `forkpty`) compiled via `clang++` |
 | Desktop shell | `frontend/electron/` | Electron main process, authenticated `pongd` bootstrap, native folder picker, preload bridge |
 | Workspace views | `frontend/src/components/views/` | Project-grouped agent rail, chat stream with collapsible tool traces, Command-T PTY/Diff/Preview panes, Overview board, hash-chained audit view |
-| Modals and widgets | `frontend/src/components/modals/`, `widgets/` | First-run onboarding, Settings (General, Engines, Workspaces, MCP), Launch/Resume modal, voice composer, reasoning effort slider, tool activity and context meters |
+| Modals and widgets | `frontend/src/components/modals/`, `widgets/` | First-run onboarding, Settings (General, Engines, Workspaces, MCP inventory), Launch/Resume modal, voice composer, reasoning effort slider, tool activity and context meters |
 | Client controller | `frontend/src/lib/daemonClient.ts`, `pongController.ts` | Authenticated HTTP + SSE client and reactive store |
 
 ## Security and Local Data
 
-- `pongd` binds only to `127.0.0.1` on an ephemeral port, requires a per-launch `X-Pong-Token` header, and validates request `Origin`.
-- Local CLI and MCP discovery never reads iCloud-synced `~/Documents` or `~/Desktop` folders, and strips environment variables, auth headers, usernames, passwords, and query strings from discovered or imported MCP configs.
-- State and hash-chained audit logs live in `~/.pong/state.json` (override with `PONG_DATA_DIR` for isolated testing).
+- `pongd` binds only to `127.0.0.1` on an ephemeral port and enforces a per-launch token. REST endpoints require the `X-Pong-Token` header; only the SSE stream (`/api/events`) accepts `?token=`. Requests also check `Origin` against Pong's UI origin.
+- Automatic discovery skips iCloud-synced `~/Documents` and `~/Desktop` folders, including symlinks and case aliases. Discovered and imported MCP entries redact environment variables, auth headers, URL credentials, query strings, fragments, and secret-bearing stdio arguments.
+- State and hash-chained audit logs live in `~/.pong/state.json` with `0600` file permissions. Set `PONG_DATA_DIR` to isolate state and worktrees, and override `HOME` as well for hermetic discovery tests.
 
 ## Verification
 
