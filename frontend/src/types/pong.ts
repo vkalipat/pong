@@ -303,7 +303,9 @@ export interface RepoAnalyticsItem {
   readonly path: string;
   readonly branch: string;
   readonly isGitRepo: boolean;
-  readonly dirtyCount: number;
+  readonly dirtyCount: number | null;
+  readonly stale?: boolean;
+  readonly trusted?: boolean;
   readonly commitsWeek: number;
   readonly commitsMonth: number;
   readonly additionsWeek: number;
@@ -329,12 +331,13 @@ export interface AnalyticsRangeBundle {
   readonly label: string;
   readonly caption: string;
   readonly commitsTotal: number;
-  readonly commitsDelta: number;
+  readonly commitsDelta: number | null;
   readonly commitSpark: readonly number[];
   readonly toolCount: number;
-  readonly toolDelta: number;
+  readonly toolDelta: number | null;
   readonly toolSuccessRate: number;
   readonly toolSpark: readonly number[];
+  readonly auditSpark: readonly number[];
   readonly totalTokens: number;
   readonly totalCostUsd: number;
   readonly labels: readonly string[];
@@ -359,4 +362,91 @@ export interface PongAnalyticsPayload {
   readonly repos: readonly RepoAnalyticsItem[];
   readonly ranges: Readonly<Record<AnalyticsRangeId, AnalyticsRangeBundle>>;
   readonly recentCommits: readonly RecentCommitItem[];
+}
+
+export interface RunningDeviceAgent {
+  readonly pid: number;
+  readonly provider: ProviderId;
+  readonly cwd: string;
+  readonly repoRoot?: string;
+  readonly projectName: string;
+  readonly branch?: string;
+  readonly cliSessionId?: string;
+  readonly title: string;
+  readonly preview?: string;
+  readonly alreadyFolded: boolean;
+}
+
+export interface DeviceDevServer {
+  readonly pid: number;
+  readonly command: string;
+  readonly port: number;
+  readonly url: string;
+  readonly cwd?: string;
+  readonly repoRoot?: string;
+  readonly projectName?: string;
+}
+
+export interface DeviceDiscoveredRepo {
+  readonly path: string;
+  readonly name: string;
+  readonly branch?: string;
+  readonly isGitRepo: boolean;
+  readonly source: 'live-agent' | 'dev-server' | 'cli-session' | 'local-scan';
+  readonly liveAgentsCount: number;
+  readonly livePorts: readonly number[];
+  readonly alreadyFolded: boolean;
+}
+
+export interface DeviceScanSession {
+  readonly provider: ProviderId;
+  readonly cliSessionId: string;
+  readonly cwd: string;
+  readonly repoRoot?: string;
+  readonly projectName: string;
+  readonly branch?: string;
+  readonly title: string;
+  readonly preview: string;
+  readonly updatedAt: string;
+  readonly isLive: boolean;
+  readonly livePid?: number;
+  readonly alreadyFolded: boolean;
+}
+
+export interface DeviceScanPayload {
+  readonly scannedAt: string;
+  readonly runningAgents: readonly RunningDeviceAgent[];
+  readonly recentSessions: readonly DeviceScanSession[];
+  readonly repositories: readonly DeviceDiscoveredRepo[];
+  readonly devServers: readonly DeviceDevServer[];
+  readonly summary: {
+    readonly liveAgents: number;
+    readonly recentSessions: number;
+    readonly repositories: number;
+    readonly devServers: number;
+    readonly providersAvailable: number;
+    readonly mcpServers: number;
+  };
+}
+
+export interface DeviceFoldSessionInput {
+  readonly provider: ProviderId;
+  readonly cwd: string;
+  readonly repoRoot?: string;
+  readonly cliSessionId?: string;
+  readonly title?: string;
+  readonly preview?: string;
+}
+
+export interface DeviceFoldRequest {
+  readonly repoPaths?: readonly string[];
+  readonly sessions?: readonly DeviceFoldSessionInput[];
+}
+
+export interface DeviceFoldResult {
+  readonly foldedRepos: number;
+  readonly foldedSessions: number;
+  readonly skippedRepos: number;
+  readonly skippedSessions: number;
+  readonly firstSessionId: string | null;
 }

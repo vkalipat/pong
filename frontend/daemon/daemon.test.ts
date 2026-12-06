@@ -11,7 +11,20 @@ const { isUnsafeIcloudPath, parseCodexTomlMcps, redactCommandString, sanitizeEnd
 const { createGitWorktree, getGitDiff, listWorkspaceFiles, parseUnifiedDiff, removeGitWorktree } = require('./workspaceOps.cjs');
 const { makeProjectId, PongStateStore, verifyAuditTrail } = require('./stateStore.cjs');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
-const { LocalAnalyticsService, buildRangeBundle, parseGitLogStream } = require('./analytics.cjs');
+const {
+  LocalAnalyticsService,
+  buildRangeBundle,
+  buildRangeSpec,
+  parseGitLogStream,
+  parsePorcelainStatus,
+  pctDelta,
+  resolveGitLayout,
+} = require('./analytics.cjs');
+const {
+  parseListeningServers,
+  parseLsofCwds,
+  parsePsAgentProcesses,
+} = require('./deviceScan.cjs');
 const { startPongDaemon } = require('./server.cjs');
 
 const tempDirs: string[] = [];
@@ -305,114 +318,286 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-a
   }, 15_000);
 });
 
-describe('LocalAnalyticsService & /api/analytics', () => {
-  it('parses git numstat logs (including binary rows) and computes range bundles', () => {
-    const nowSec = Math.floor(Date.now() / 1000) - 3600;
-    const raw = [
-      `@@PONG_COMMIT@@abcdef1234567890\x1f${nowSec}\x1fVedant\x1fAdd dither dashboard`,
-      '120\t14\tsrc/OverviewBoard.tsx',
-      '-\t-\tassets/logo.png',
-      `@@PONG_COMMIT@@1234567abcdef999\x1f${nowSec - 7200}\x1fVedant\x1fInitial setup`,
-      '40\t0\tREADME.md',
-    ].join('\n');
-    const commits = parseGitLogStream(raw, 'pong', '/tmp/pong');
-    expect(commits).toHaveLength(2);
-    expect(commits[0]).toMatchObject({ hash: 'abcdef1', additions: 120, deletions: 14, subject: 'Add dither dashboard' });
-    expect(commits[1]).toMatchObject({ hash: '1234567', additions: 40, deletions: 0 });
+describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
+  it('handles numstat parsing, porcelain edge cases, same-name repo isolation, tool dedupe, DST days, and exact deltas', () => {
+    // Porcelain branch parsing edge cases
+    expect(parsePorcelainStatus('## No commits yet on main...origin/main\n?? a.ts\n', 'fallback')).toEqual({
+      branch: 'main',
+      dirtyCount: 1,
+    });
+    expect(parsePorcelainStatus('## HEAD-fix...origin/HEAD-fix\n', 'fallback')).toEqual({
+      branch: 'HEAD-fix',
+      dirtyCount: 0,
+    });
+    expect(parsePorcelainStatus('## HEAD (no branch)\n M x.ts\n', 'fallback')).toEqual({
+      branch: 'HEAD',
+      dirtyCount: 1,
+    });
+
+    // Exact deltas with null on zero baseline
+    expect(pctDelta(5, 0)).toBeNull();
+    expect(pctDelta(0, 1)).toBe(-100);
+    expect(pctDelta(12, 1)).toBe(1100);
+
+    // DST week window (Nov 5 2026 crosses US fall-back DST) must yield 7 distinct weekday labels
+    const dstNow = new Date(2026, 10, 5, 12, 0, 0).getTime();
+    const dstWeek = buildRangeSpec('week', dstNow);
+    expect(dstWeek.labels).toHaveLength(7);
+    expect(new Set(dstWeek.labels).size).toBe(7);
+
+    // Same-name repos stay separate via repoId, __proto__ does not pollute Object.prototype,
+    // approved + tool-error counts as 1 failed tool call (0% ok), future commits excluded
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000) - 3600;
+    const commitsA = parseGitLogStream(
+      [
+        `@@PONG_COMMIT@@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1f${nowSec}\x1fVedant\x1fAdd feature`,
+        '120\t14\tsrc/app.ts',
+        '-\t-\tassets/logo.png',
+      ].join('\n'),
+      'web',
+      '/tmp/a/web',
+      'repo-a',
+    );
+    const commitsB = parseGitLogStream(
+      [
+        `@@PONG_COMMIT@@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\x1f${nowSec - 1800}\x1fVedant\x1fFix bug`,
+        '10\t2\tindex.ts',
+      ].join('\n'),
+      'web',
+      '/tmp/b/web',
+      'repo-b',
+    );
+    const futureCommit = parseGitLogStream(
+      `@@PONG_COMMIT@@cccccccccccccccccccccccccccccccccccccccc\x1f${Math.floor(nowMs / 1000) + 172_800}\x1fVedant\x1fFuture`,
+      '__proto__',
+      '/tmp/proto',
+      '__proto__',
+    );
 
     const bundle = buildRangeBundle(
       'week',
-      commits,
+      [...commitsA, ...commitsB, ...futureCommit],
       [
-        { timestamp: new Date().toISOString(), decision: 'tool-ok' },
-        { timestamp: new Date().toISOString(), decision: 'tool-error' },
+        { timestamp: new Date(nowMs - 1000).toISOString(), decision: 'approved' },
+        { timestamp: new Date(nowMs - 500).toISOString(), decision: 'tool-error' },
       ],
-      [{ tokenUsage: { input: 1000, cached: 500, output: 250 }, costUsd: 0.04 }],
-      Date.now(),
+      [{ provider: 'codex', tokenUsage: { input: 1000, cached: 600, output: 250 }, costUsd: 0.04 }],
+      nowMs,
     );
     expect(bundle.commitsTotal).toBe(2);
-    expect(bundle.seriesMeta[0]).toMatchObject({ key: 'pong' });
-    expect(bundle.lines.pong).toEqual({ added: 160, removed: 14 });
-    expect(bundle.toolCount).toBe(2);
-    expect(bundle.toolSuccessRate).toBe(50);
-    expect(bundle.totalTokens).toBe(1750);
+    expect(bundle.seriesMeta.map((m: { key: string }) => m.key)).toEqual(['repo-a', 'repo-b']);
+    expect(bundle.lines['repo-a']).toEqual({ added: 120, removed: 14 });
+    expect(bundle.lines['repo-b']).toEqual({ added: 10, removed: 2 });
+    expect(bundle.toolCount).toBe(1);
+    expect(bundle.toolSuccessRate).toBe(0);
+    expect(bundle.auditSpark.reduce((a: number, b: number) => a + b, 0)).toBe(2);
+    expect(bundle.totalTokens).toBe(1250);
     expect(bundle.totalCostUsd).toBeCloseTo(0.04, 5);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'added')).toBe(false);
   });
 
-  it('collects real local git commit stats over GET /api/analytics without blocking', async () => {
+  it('hardens git execution (no fsmonitor), blocks iCloud/home/external gitdir, dedupes symlinks/subdirs/worktrees, and enforces auth', async () => {
+    const fakeHome = makeTempDir('pong-home-');
     const dataDir = makeTempDir('pong-an-data-');
-    const repoDir = makeTempDir('pong-an-repo-');
-    const git = (args: string[]) =>
-      execFileSync('git', args, {
-        cwd: repoDir,
-        env: {
-          ...process.env,
-          GIT_AUTHOR_NAME: 'Test',
-          GIT_AUTHOR_EMAIL: 't@example.com',
-          GIT_COMMITTER_NAME: 'Test',
-          GIT_COMMITTER_EMAIL: 't@example.com',
-        },
-        stdio: 'pipe',
-      });
-    git(['init', '-b', 'main']);
+    const docsRepo = path.join(fakeHome, 'Documents', 'secret-repo');
+    const repoDir = path.join(fakeHome, 'Projects', 'demo-repo');
+    const subDir = path.join(repoDir, 'frontend');
+    const symlinkDir = path.join(fakeHome, 'Projects', 'demo-link');
+    const extGitdirRepo = path.join(fakeHome, 'Projects', 'ext-ptr');
+    const nonGitDir = path.join(fakeHome, 'Projects', 'plain-folder');
+    fs.mkdirSync(docsRepo, { recursive: true });
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.mkdirSync(extGitdirRepo, { recursive: true });
+    fs.mkdirSync(nonGitDir, { recursive: true });
+    fs.symlinkSync(repoDir, symlinkDir);
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    };
+    const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, env: gitEnv, stdio: 'pipe' });
+
+    git(docsRepo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(extGitdirRepo, '.git'), `gitdir: ${path.join(docsRepo, '.git')}\n`);
+
+    git(repoDir, ['init', '-b', 'main']);
+
     fs.writeFileSync(path.join(repoDir, 'package.json'), '{"name":"demo"}\n');
     fs.writeFileSync(path.join(repoDir, 'index.ts'), 'export const x = 1;\n');
-    git(['add', '.']);
-    git(['commit', '-m', 'First real commit']);
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'First real commit']);
     fs.writeFileSync(path.join(repoDir, 'index.ts'), 'export const x = 2;\nexport const y = 3;\n');
-    git(['add', '.']);
-    git(['commit', '-m', 'Second real commit']);
+    git(repoDir, ['add', '.']);
+    git(repoDir, ['commit', '-m', 'Second real commit']);
     fs.writeFileSync(path.join(repoDir, 'dirty.txt'), 'uncommitted\n');
 
-    const svc = new LocalAnalyticsService();
+    // Linked git worktree sharing the same commonDir
+    const wtDir = path.join(fakeHome, 'Projects', 'demo-wt');
+    git(repoDir, ['worktree', 'add', '-b', 'feat-wt', wtDir]);
+
+    // Plant an fsmonitor script AFTER fixture setup to prove LocalAnalyticsService never executes it
+    const pwnMarker = path.join(dataDir, 'fsmonitor-ran');
+    git(repoDir, ['config', 'core.fsmonitor', `touch ${pwnMarker}`]);
+    expect(fs.existsSync(pwnMarker)).toBe(false);
+
+    // iCloud, home ancestor, and external gitdir pointing into Documents must all be rejected
+    expect(await resolveGitLayout(docsRepo, fakeHome)).toBeNull();
+    expect(await resolveGitLayout(extGitdirRepo, fakeHome)).toBeNull();
+    expect(await resolveGitLayout(fakeHome, fakeHome)).toBeNull();
+    expect(await resolveGitLayout(nonGitDir, fakeHome)).toBeNull();
+
+    const svc = new LocalAnalyticsService({ homeDir: fakeHome });
     const direct = await svc.compute({
       state: {
         projects: [
           { id: 'p1', name: 'demo-repo', path: repoDir, isGitRepo: true },
-          // Duplicate case-variant / symlink-like alias should deduplicate cleanly
-          { id: 'p2', name: 'demo-repo', path: `${repoDir}/`, isGitRepo: true },
+          { id: 'p2', name: 'demo-link', path: symlinkDir, isGitRepo: true },
+          { id: 'p3', name: 'docs-bad', path: docsRepo, isGitRepo: true },
+          { id: 'p4', name: 'ext-bad', path: extGitdirRepo, isGitRepo: true },
         ],
-        sessions: [],
+        sessions: [
+          { id: 's1', cwd: subDir, projectName: 'demo-repo', provider: 'claude' },
+          { id: 's2', cwd: wtDir, worktreePath: wtDir, branch: 'feat-wt', projectName: 'demo-repo', provider: 'codex' },
+          { id: 's3', cwd: nonGitDir, projectName: 'plain-folder', provider: 'claude' },
+        ],
         auditTrail: [],
       },
       discovery: { discoveredProjects: [] },
       force: true,
     });
+
+    expect(fs.existsSync(pwnMarker)).toBe(false);
     expect(direct.repos).toHaveLength(1);
-    expect(direct.repos[0]?.recentCommits?.length).toBe(2);
     expect(direct.repos[0]).toMatchObject({
       name: 'demo-repo',
       branch: 'main',
       commitsWeek: 2,
       dirtyCount: 1,
       language: 'TypeScript',
+      activeAgents: 2,
     });
-    expect(direct.repos[0].dailyActivity).toHaveLength(14);
-    expect(direct.repos[0].dailyActivity.reduce((a: number, b: number) => a + b, 0)).toBe(2);
+    expect(direct.repos[0]?.recentCommits?.length).toBe(2);
     expect(direct.ranges.week.commitsTotal).toBe(2);
-    expect(direct.recentCommits[0]?.subject).toBe('Second real commit');
 
-    const daemon = await startPongDaemon({ dataDir, port: 0, skipLock: true });
+    // Hermetic daemon test (skipAutoDiscovery keeps test isolated from developer ~/Projects)
+    const daemon = await startPongDaemon({ dataDir, homeDir: fakeHome, port: 0, skipLock: true, skipAutoDiscovery: true });
     try {
+      // Auth & origin enforcement on /api/analytics and /api/device/*
+      expect((await fetch(`${daemon.url}/api/analytics`)).status).toBe(401);
+      expect((await fetch(`${daemon.url}/api/analytics?token=${daemon.token}`)).status).toBe(401);
+      expect(
+        (await fetch(`${daemon.url}/api/analytics`, { headers: { 'x-pong-token': daemon.token, origin: 'https://evil.test' } })).status,
+      ).toBe(403);
+      expect((await fetch(`${daemon.url}/api/device/scan`)).status).toBe(401);
+
       const addRes = await fetch(`${daemon.url}/api/projects`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
         body: JSON.stringify({ path: repoDir, name: 'demo-repo' }),
       });
       expect(addRes.status).toBe(201);
+      const { project } = await addRes.json();
 
       const res = await fetch(`${daemon.url}/api/analytics?refresh=true`, {
         headers: { 'x-pong-token': daemon.token },
       });
       expect(res.status).toBe(200);
       const body = await res.json();
-      const canonicalRepoDir = fs.realpathSync.native(repoDir);
-      const found = body.repos.find((r: { path: string }) => r.path === canonicalRepoDir);
-      expect(found).toBeDefined();
-      expect(found.commitsWeek).toBe(2);
-      expect(found.dirtyCount).toBe(1);
+      expect(body.repos).toHaveLength(1);
+      expect(body.repos[0]).toMatchObject({ commitsWeek: 2, dirtyCount: 1 });
+
+      // Deleting project removes it cleanly from discovery and subsequent analytics
+      const delRes = await fetch(`${daemon.url}/api/projects/${encodeURIComponent(project.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-pong-token': daemon.token },
+      });
+      expect(delRes.status).toBe(200);
+      const afterDel = await (
+        await fetch(`${daemon.url}/api/analytics?refresh=true`, { headers: { 'x-pong-token': daemon.token } })
+      ).json();
+      expect(afterDel.repos).toHaveLength(0);
+
+      // Device fold: folds repo + session cleanly, blocks iCloud, and deduplicates on repeat fold
+      const fold1 = await (
+        await fetch(`${daemon.url}/api/device/fold`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
+          body: JSON.stringify({
+            repoPaths: [repoDir, docsRepo],
+            sessions: [
+              { provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', title: 'Live Thread' },
+              { provider: 'codex', cwd: docsRepo, cliSessionId: 'cli-bad-icloud', title: 'Blocked' },
+            ],
+          }),
+        })
+      ).json();
+      expect(fold1).toMatchObject({ foldedRepos: 1, foldedSessions: 1 });
+
+      const fold2 = await (
+        await fetch(`${daemon.url}/api/device/fold`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
+          body: JSON.stringify({
+            repoPaths: [repoDir],
+            sessions: [{ provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', title: 'Live Thread' }],
+          }),
+        })
+      ).json();
+      expect(fold2).toMatchObject({ foldedRepos: 0, foldedSessions: 0, skippedRepos: 1, skippedSessions: 1 });
     } finally {
       await daemon.close();
     }
   }, 15_000);
+
+  it('parses running agent processes, lsof CWDs, and local dev servers without leaking CLI args', () => {
+    const psSample = [
+      '  101     1 /bin/zsh -c source ~/.claude/shell-snapshots/snap.sh',
+      '  202    99 /usr/local/bin/claude --resume sess-1 --prompt "super secret prompt"',
+      '  203    99 /opt/homebrew/bin/codex app-server',
+      '  204    99 /Users/me/.local/bin/agy --version',
+      '  205    99 /Users/me/.local/bin/agy acp',
+      '  206    99 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+      '  207   202 /usr/local/bin/claude --child-of-excluded',
+    ].join('\n');
+    const procs = parsePsAgentProcesses(psSample, new Set([999]));
+    expect(procs).toEqual([
+      { pid: 202, ppid: 99, provider: 'claude' },
+      { pid: 203, ppid: 99, provider: 'codex' },
+      { pid: 205, ppid: 99, provider: 'agy' },
+      { pid: 206, ppid: 99, provider: 'claude' },
+      { pid: 207, ppid: 202, provider: 'claude' },
+    ]);
+    expect(JSON.stringify(procs)).not.toContain('super secret');
+
+    const cwds = parseLsofCwds('p202\nfcwd\nn/Users/me/Projects/pong\np203\nfcwd\nn/Users/me/Projects/app\n');
+    expect(cwds.get(202)).toBe('/Users/me/Projects/pong');
+    expect(cwds.get(203)).toBe('/Users/me/Projects/app');
+
+    const servers = parseListeningServers(
+      [
+        'p500',
+        'cnode',
+        'n127.0.0.1:5173',
+        'p501',
+        'cnode',
+        'n127.0.0.1:9233',
+        'p502',
+        'cpython3',
+        'n*:8000',
+        'p503',
+        'cControlCenter',
+        'n*:7000',
+      ].join('\n'),
+      new Set([999]),
+      5174,
+    );
+    expect(servers).toEqual([
+      { pid: 500, command: 'node', port: 5173, url: 'http://127.0.0.1:5173' },
+      { pid: 502, command: 'python3', port: 8000, url: 'http://127.0.0.1:8000' },
+    ]);
+  });
 });

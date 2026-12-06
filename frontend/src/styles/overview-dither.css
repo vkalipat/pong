@@ -29,17 +29,26 @@
 
   container: dd-board / inline-size;
   position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: rgba(7, 10, 16, 0.78);
+}
+
+.dd-frame {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 0px;
   width: 100%;
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: rgba(7, 10, 16, 0.78);
   transition: grid-template-columns 300ms var(--dd-ease);
 }
 
-.ov-board.dd-board[data-details-open="true"] {
+.dd-frame[data-details-open="true"] {
   grid-template-columns: minmax(0, 1fr) 364px;
 }
 
@@ -533,6 +542,64 @@
 .dd-static-char {
   display: inline-block;
   line-height: 1.1em;
+}
+
+/* ── Active Agents Breakdown (truthful engine mix in KPI card) ──────────── */
+
+.dd-agent-mix {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.dd-agent-mix-bar {
+  display: flex;
+  gap: 3px;
+  height: 7px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dd-agent-mix-seg {
+  flex-basis: 0;
+  min-width: 10px;
+  background-color: var(--seg-color);
+  background-image: radial-gradient(rgba(6, 10, 16, 0.42) 0.75px, transparent 0.75px);
+  background-size: 3px 3px;
+}
+
+.dd-agent-mix-empty {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dd-agent-mix-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--dd-ink-3);
+}
+
+.dd-agent-mix-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dd-agent-mix-legend span.is-lit {
+  color: var(--dd-ink-2);
+}
+
+.dd-agent-mix-legend i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  display: inline-block;
 }
 
 /* ── Dither Sparklines ───────────────────────────────────────────────────── */
@@ -1358,11 +1425,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.diff-add {
+.dd-board .diff-add {
   color: var(--dd-add-fg);
 }
 
-.diff-del {
+.dd-board .diff-del {
   color: var(--dd-del-fg);
 }
 
@@ -1407,13 +1474,17 @@
   border-left: 1px solid var(--dd-border);
   background: var(--dd-bg-drawer);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 220ms var(--dd-ease);
+  outline: none;
+  transition: opacity 220ms var(--dd-ease), visibility 0s linear 220ms;
 }
 
 .dd-details[data-open="true"] {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity 220ms var(--dd-ease), visibility 0s;
 }
 
 .dd-details-bar {
@@ -1738,6 +1809,30 @@
   color: var(--dd-ink-3);
 }
 
+.dd-cwd-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--dd-border);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dd-cwd-label {
+  font-size: 10.5px;
+  color: var(--dd-ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.dd-cwd-path {
+  font-size: 11.5px;
+  color: var(--dd-ink-2);
+  word-break: break-all;
+}
+
 .dd-risk-row {
   display: flex;
   flex-wrap: wrap;
@@ -1923,8 +2018,8 @@
 /* ── Container-Query Responsive Breakpoints ─────────────────────────────── */
 
 @container dd-board (max-width: 1020px) {
-  .ov-board.dd-board,
-  .ov-board.dd-board[data-details-open="true"] {
+  .dd-frame,
+  .dd-frame[data-details-open="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1940,7 +2035,7 @@
     transition: opacity 240ms ease;
   }
 
-  .ov-board.dd-board[data-details-open="true"] .dd-scrim {
+  .dd-frame[data-details-open="true"] .dd-scrim {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1957,11 +2052,12 @@
     border-radius: 15px;
     box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.85);
     transform: translateX(calc(100% + 20px));
-    transition: transform 300ms var(--dd-ease), opacity 240ms ease;
+    transition: transform 300ms var(--dd-ease), opacity 240ms ease, visibility 0s linear 300ms;
   }
 
   .dd-details[data-open="true"] {
     transform: translateX(0);
+    transition: transform 300ms var(--dd-ease), opacity 240ms ease, visibility 0s;
   }
 }
 
@@ -1997,8 +2093,327 @@
   .dd-acc-inner,
   .dd-acc-tri,
   .dd-details,
-  .ov-board.dd-board {
+  .dd-frame,
+  .dd-icon-btn.is-spinning svg {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* ── Live Device Auto-Detect & Fold Panel (.ds-*) ────────────────────────── */
+
+.ds-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ds-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ds-summary-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: rgba(226, 233, 244, 0.72);
+}
+
+.ds-scan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 212, 191, 0.3);
+  background: rgba(45, 212, 191, 0.08);
+  color: #ccfbf1;
+}
+
+.ds-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ds-stat-chip strong {
+  color: rgba(244, 247, 251, 0.96);
+  font-weight: 600;
+}
+
+.ds-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ds-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(74, 222, 128, 0.34);
+  background: rgba(74, 222, 128, 0.1);
+  color: #dcfce7;
+  font-size: 12.5px;
+}
+
+.ds-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 410px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: none;
+}
+
+.ds-sections.is-compact {
+  max-height: 315px;
+}
+
+.ds-sections::-webkit-scrollbar {
+  display: none;
+}
+
+.ds-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ds-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ds-sec-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(244, 247, 251, 0.88);
+}
+
+.ds-sec-meta {
+  font-size: 11px;
+  color: rgba(196, 208, 226, 0.48);
+}
+
+.ds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ds-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(12, 17, 26, 0.86);
+  color: rgba(244, 247, 251, 0.94);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ds-item:hover:not(:disabled) {
+  background: rgba(20, 28, 42, 0.92);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ds-item.is-selected {
+  border-color: rgba(45, 212, 191, 0.44);
+  background: rgba(14, 30, 36, 0.88);
+}
+
+.ds-item.is-folded {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.ds-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 247, 251, 0.72);
+}
+
+.ds-item.is-selected .ds-check {
+  border-color: rgba(45, 212, 191, 0.55);
+  background: rgba(45, 212, 191, 0.18);
+  color: #99f6e4;
+}
+
+.ds-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ds-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-item-sub {
+  font-size: 11px;
+  color: rgba(196, 208, 226, 0.52);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.12);
+}
+
+.ds-badge.is-done {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.ds-repo-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ds-repo-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(12, 17, 26, 0.86);
+  color: rgba(244, 247, 251, 0.94);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ds-repo-tile:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.17);
+  background: rgba(20, 28, 42, 0.92);
+}
+
+.ds-repo-tile.is-selected {
+  border-color: rgba(45, 212, 191, 0.44);
+  background: rgba(14, 30, 36, 0.88);
+}
+
+.ds-repo-tile.is-folded {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.ds-repo-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ds-repo-tile-name {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-repo-tile-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: rgba(196, 208, 226, 0.52);
+}
+
+.ds-live-tag {
+  color: #2dd4bf;
+}
+
+.ds-port-tag {
+  color: #4ade80;
+}
+
+.ds-server-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ds-server-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(12, 17, 26, 0.86);
+  font-size: 11.5px;
+  color: rgba(244, 247, 251, 0.88);
+}
+
+.ds-server-proj {
+  color: rgba(196, 208, 226, 0.56);
+}
+
+.ds-empty {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  font-size: 11.5px;
+  color: rgba(196, 208, 226, 0.48);
+}
+
+.ds-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ds-action-hint {
+  font-size: 11.5px;
+  color: rgba(196, 208, 226, 0.62);
 }

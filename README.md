@@ -32,7 +32,7 @@ open ../release/Pong-0.2.1-arm64.dmg
 
 Local DMG builds use ad-hoc signing (`identity: "-"`). If moved between Macs, macOS Gatekeeper may quarantine the app until opened from Finder via right-click and **Open**. To run the Electron shell against a live Vite server with one shared daemon, run `npm run dev:electron` in one terminal and `npm run app:dev` in another.
 
-First launch opens a four-step setup wizard. It detects local CLIs, discovers repositories, lists redacted MCP server entries, and lets you start a new agent or opt in to resume an existing Claude Code or Codex thread. You can reopen setup anytime from the **Setup** button in the Settings header.
+First launch opens a five-step setup wizard starting with **Live Scan**: Pong detects running `claude`, `codex`, and `agy` CLI processes, recent local CLI threads, active git repositories, and local dev servers on your Mac so you can fold them into the app in one click. You can re-run device sync anytime from the **Sync device** button in Overview, or reopen setup from Settings.
 
 ## Capabilities
 

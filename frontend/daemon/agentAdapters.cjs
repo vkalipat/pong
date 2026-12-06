@@ -115,6 +115,14 @@ class AgentProcessManager extends EventEmitter {
     return this.activeRuns.has(sessionId);
   }
 
+  getActivePids() {
+    const pids = new Set();
+    for (const run of this.activeRuns.values()) {
+      if (run?.child?.pid) pids.add(run.child.pid);
+    }
+    return pids;
+  }
+
   clearSessionAllowances(sessionId) {
     this.sessionAllowedTools.delete(sessionId);
   }

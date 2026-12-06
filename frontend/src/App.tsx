@@ -4,7 +4,7 @@ import './styles/extensions.css';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { PongContext, PongController, usePong } from './lib/pongController';
-import { LaunchAgentModal, OnboardingModal, SettingsModal, type SettingsTabId } from './components/modals';
+import { DeviceSyncModal, LaunchAgentModal, OnboardingModal, SettingsModal, type SettingsTabId } from './components/modals';
 import {
   AgentChatView,
   AgentRail,
@@ -25,6 +25,7 @@ import { CommandComposer, SessionContextPanel, ToolActivityPanel } from './compo
 type ModalState =
   | { readonly kind: 'settings'; readonly tab: SettingsTabId }
   | { readonly kind: 'launch'; readonly presetProjectPath?: string; readonly initialTab?: 'new' | 'resume' }
+  | { readonly kind: 'device-sync' }
   | null;
 type InspectorTab = 'all' | 'activity' | 'context';
 type SurfaceMode = 'chat' | 'overview';
@@ -249,6 +250,7 @@ function PongShell() {
               onOpenLaunchAgent={(presetProjectPath, initialTab) =>
                 setModal({ kind: 'launch', presetProjectPath, initialTab })
               }
+              onOpenDeviceSync={() => setModal({ kind: 'device-sync' })}
             />
           )}
 
@@ -384,6 +386,9 @@ function PongShell() {
           onClose={() => setModal(null)}
           onCreated={openAgentChat}
         />
+      )}
+      {modal?.kind === 'device-sync' && (
+        <DeviceSyncModal onClose={() => setModal(null)} />
       )}
       {onboardingOpen && (
         <OnboardingModal

@@ -11,7 +11,7 @@ export function formatCompactCount(n: number): string {
   if (!Number.isFinite(n)) return '0';
   const abs = Math.abs(n);
   const sign = n < 0 ? '−' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (abs >= 999_500) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (abs >= 1_000) return `${sign}${(abs >= 10_000 ? Math.round(abs / 1_000) : (abs / 1_000).toFixed(1).replace(/\.0$/, ''))}K`;
   return `${sign}${Math.round(abs)}`;
 }
@@ -291,7 +291,7 @@ export function DitherActivityChart({
           const total = totals[i] ?? 0;
           const pct = ceil > 0 ? Math.max(total > 0 ? 5 : 0, (total / ceil) * 100) : 0;
           return (
-            <li key={label} className="dd-chart-col" style={{ '--col': i } as CSSProperties}>
+            <li key={`${label}-${i}`} className="dd-chart-col" style={{ '--col': i } as CSSProperties}>
               <div className="dd-bar-stage">
                 <div
                   className="dd-bar-wrap"
@@ -333,18 +333,19 @@ export function DitherMiniBars({
 }: {
   readonly activity: readonly number[];
 }) {
-  const peak = Math.max(1, ...activity);
+  const actualPeak = activity.length > 0 ? Math.max(0, ...activity) : 0;
+  const scalePeak = Math.max(1, actualPeak);
   return (
     <div
       className="dd-mini-bars"
       role="img"
-      aria-label={`Commits over the last ${activity.length} days, peak ${peak} per day`}
+      aria-label={`Commits over the last ${activity.length} days, peak ${actualPeak} per day`}
     >
       {activity.map((v, i) => (
         <span
           key={i}
           className={v > 0 ? 'dd-mini-bar is-active' : 'dd-mini-bar'}
-          style={{ '--h': v > 0 ? Math.max(0.18, v / peak) : 0.08, '--bar': i } as CSSProperties}
+          style={{ '--h': v > 0 ? Math.max(0.18, v / scalePeak) : 0.08, '--bar': i } as CSSProperties}
           title={`${v} ${v === 1 ? 'commit' : 'commits'}`}
         />
       ))}

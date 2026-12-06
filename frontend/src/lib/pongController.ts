@@ -9,6 +9,9 @@ import type {
   AuditVerification,
   ComposerAttachment,
   ComposerState,
+  DeviceFoldRequest,
+  DeviceFoldResult,
+  DeviceScanPayload,
   HalftoneBackground,
   LocalVoiceModelId,
   McpServerInfo,
@@ -766,6 +769,25 @@ export class PongController {
   async getAnalytics(refresh = false): Promise<PongAnalyticsPayload | null> {
     if (!this.client) return null;
     return this.client.getAnalytics(refresh);
+  }
+
+  async scanDevice(): Promise<DeviceScanPayload | null> {
+    if (!this.client) return null;
+    return this.client.scanDevice();
+  }
+
+  async foldDevice(input: DeviceFoldRequest): Promise<DeviceFoldResult | null> {
+    if (!this.client) return null;
+    const res = await this.client.foldDevice(input);
+    if (res.firstSessionId && !this.activeSessionId) {
+      this.activeSessionId = res.firstSessionId;
+      saveUiPrefs({ activeSessionId: res.firstSessionId });
+    }
+    await this.syncFromDaemon();
+    if (res.foldedRepos > 0 || res.foldedSessions > 0) {
+      this.flashNotice(`Folded ${res.foldedRepos} repos and ${res.foldedSessions} sessions into Pong.`);
+    }
+    return res;
   }
 
   async addProject(projectPath: string, name?: string): Promise<ProjectInfo | null> {

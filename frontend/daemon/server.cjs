@@ -7,11 +7,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
 const { LocalAnalyticsService } = require('./analytics.cjs');
+const { scanDeviceActivity } = require('./deviceScan.cjs');
 const {
   discoverLocalMcpServers,
   discoverLocalProjects,
   discoverProviders,
   discoverResumableCliSessions,
+  isUnsafeIcloudPath,
   probeMcpServer,
   readGitBranchQuick,
   redactCommandString,
@@ -136,9 +138,10 @@ async function startPongDaemon(options = {}) {
   }
 
   const agents = new AgentProcessManager();
-  const analytics = new LocalAnalyticsService();
+  const analytics = new LocalAnalyticsService({ homeDir: options.homeDir });
   const pty = new PtyManager();
   const pickFolder = options.pickFolder || null;
+  const skipAutoDiscovery = Boolean(options.skipAutoDiscovery);
   /** @type {Set<{ res: import('node:http').ServerResponse, clientId: string }>} */
   const sseClients = new Set();
 
@@ -146,11 +149,11 @@ async function startPongDaemon(options = {}) {
 
   function refreshDiscovery({ includeResumable = false } = {}) {
     const pinnedPaths = store.state.projects.map((p) => p.path);
-    const providers = discoverProviders(store.state.profile.providerPaths || {});
-    const discoveredProjects = discoverLocalProjects(pinnedPaths);
+    const providers = skipAutoDiscovery ? [] : discoverProviders(store.state.profile.providerPaths || {});
+    const discoveredProjects = skipAutoDiscovery ? [] : discoverLocalProjects(pinnedPaths);
     const allProjectPaths = [...new Set([...pinnedPaths, ...discoveredProjects.map((p) => p.path)])];
-    const discoveredMcpServers = discoverLocalMcpServers(allProjectPaths);
-    const resumableSessions = includeResumable
+    const discoveredMcpServers = skipAutoDiscovery ? [] : discoverLocalMcpServers(allProjectPaths);
+    const resumableSessions = !skipAutoDiscovery && includeResumable
       ? discoverResumableCliSessions(35)
       : (discoveryCache?.resumableSessions || []);
     discoveryCache = {
@@ -159,7 +162,7 @@ async function startPongDaemon(options = {}) {
       discoveredMcpServers,
       resumableSessions,
       hasNativePty: pty.hasNativePty(),
-      homeDir: os.homedir(),
+      homeDir: options.homeDir || os.homedir(),
     };
     const currentProv = providers.find((p) => p.id === store.state.profile.defaultProvider && p.available);
     if (!currentProv) {
@@ -495,6 +498,208 @@ async function startPongDaemon(options = {}) {
         return sendJson(res, 200, data, origin);
       }
 
+      if (req.method === 'GET' && pathname === '/api/device/scan') {
+        const scan = await scanDeviceActivity({
+          state: store.state,
+          discovery: discoveryCache,
+          ownPids: agents.getActivePids(),
+          ownPort: typeof server.address() === 'object' && server.address() ? server.address().port : 0,
+          homeDir: options.homeDir || os.homedir(),
+          skipProcessScan: skipAutoDiscovery,
+        });
+        if (discoveryCache && scan.recentSessions.length > 0) {
+          discoveryCache.resumableSessions = scan.recentSessions.map((s) => ({
+            provider: s.provider,
+            cliSessionId: s.cliSessionId,
+            cwd: s.cwd,
+            projectName: s.projectName,
+            title: s.title,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+          }));
+        }
+        return sendJson(res, 200, scan, origin);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/device/fold') {
+        const body = await readJsonBody(req);
+        const rawRepoPaths = Array.isArray(body.repoPaths) ? body.repoPaths : [];
+        const rawSessions = Array.isArray(body.sessions) ? body.sessions : [];
+        const homeDir = options.homeDir || os.homedir();
+        const canonicalPath = (p) => {
+          const abs = path.resolve(String(p || '').trim().replace(/^~(?=\/|$)/, homeDir));
+          try {
+            return fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+          } catch {
+            return abs;
+          }
+        };
+        const pathKey = (p) => (process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p);
+
+        const existingProjKeys = new Set(store.state.projects.map((p) => pathKey(canonicalPath(p.path))));
+        const existingCliKeys = new Set(
+          store.state.sessions.filter((s) => s.cliSessionId).map((s) => `${s.provider}:${s.cliSessionId}`),
+        );
+        const existingCwdProvKeys = new Set(
+          store.state.sessions.map((s) => `${s.provider}:${pathKey(canonicalPath(s.repoRoot || s.cwd))}`),
+        );
+
+        let foldedRepos = 0;
+        let skippedRepos = 0;
+        let foldedSessions = 0;
+        let skippedSessions = 0;
+        let firstSessionId = null;
+
+        const ensureProject = (dirPath) => {
+          const real = canonicalPath(dirPath);
+          if (isUnsafeIcloudPath(real, homeDir)) return null;
+          if (!fs.existsSync(real) || !fs.statSync(real).isDirectory()) return null;
+          const k = pathKey(real);
+          const found = store.state.projects.find((p) => pathKey(canonicalPath(p.path)) === k);
+          if (found) return { project: found, added: false };
+          const branch = readGitBranchQuick(real) || undefined;
+          const proj = {
+            id: makeProjectId(real),
+            name: path.basename(real) || real,
+            path: real,
+            branch,
+            isGitRepo: Boolean(branch),
+            addedAt: new Date().toISOString(),
+          };
+          store.state.projects.push(proj);
+          existingProjKeys.add(k);
+          return { project: proj, added: true };
+        };
+
+        for (const rawPath of rawRepoPaths.slice(0, 40)) {
+          if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
+          const resProj = ensureProject(rawPath);
+          if (!resProj) continue;
+          if (resProj.added) foldedRepos += 1;
+          else skippedRepos += 1;
+        }
+
+        const usedBgIndices = new Set(store.state.sessions.map((s) => s.backgroundIndex));
+        let nextBg = 1;
+        const pickNextBg = () => {
+          for (let tries = 0; tries < 80; tries += 1) {
+            const idx = ((nextBg - 1 + tries) % 80) + 1;
+            if (!usedBgIndices.has(idx)) {
+              usedBgIndices.add(idx);
+              nextBg = (idx % 80) + 1;
+              return idx;
+            }
+          }
+          return (store.state.sessions.length % 80) + 1;
+        };
+
+        for (const item of rawSessions.slice(0, 25)) {
+          if (!item || typeof item !== 'object') continue;
+          const provider = VALID_PROVIDERS.has(item.provider) ? item.provider : store.state.profile.defaultProvider || 'claude';
+          const rawCwd = typeof item.cwd === 'string' ? item.cwd.trim() : '';
+          if (!rawCwd) continue;
+          const realCwd = canonicalPath(rawCwd);
+          if (isUnsafeIcloudPath(realCwd, homeDir)) continue;
+          if (!fs.existsSync(realCwd) || !fs.statSync(realCwd).isDirectory()) continue;
+
+          let cliSessionId;
+          try {
+            cliSessionId = validateCliSessionId(item.cliSessionId);
+          } catch {
+            continue;
+          }
+
+          const cwdKey = pathKey(realCwd);
+          if (cliSessionId && existingCliKeys.has(`${provider}:${cliSessionId}`)) {
+            skippedSessions += 1;
+            continue;
+          }
+          if (!cliSessionId && existingCwdProvKeys.has(`${provider}:${cwdKey}`)) {
+            skippedSessions += 1;
+            continue;
+          }
+
+          const ownerPath = typeof item.repoRoot === 'string' && item.repoRoot.trim() ? item.repoRoot : realCwd;
+          const projRes = ensureProject(ownerPath);
+          if (!projRes) continue;
+          if (projRes.added) foldedRepos += 1;
+
+          const provInfo = discoveryCache?.providers?.find((p) => p.id === provider);
+          const model =
+            (store.state.profile.defaultProvider === provider && store.state.profile.defaultModel) ||
+            provInfo?.models?.[0]?.id ||
+            store.state.profile.defaultModel;
+          const contextMax = provInfo?.models?.find((m) => m.id === model)?.contextWindow || 1_000_000;
+          const permMode =
+            provider === 'agy' && store.state.profile.defaultPermissionMode === 'ask'
+              ? 'acceptEdits'
+              : (store.state.profile.defaultPermissionMode || 'acceptEdits');
+          const branch = readGitBranchQuick(realCwd) || projRes.project.branch || undefined;
+          const now = new Date().toISOString();
+          const title = (typeof item.title === 'string' && item.title.trim()) || projRes.project.name;
+          const preview = typeof item.preview === 'string' ? item.preview.trim() : '';
+
+          const session = {
+            id: `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId: projRes.project.id,
+            projectName: projRes.project.name,
+            name: title,
+            displayTitle: title,
+            provider,
+            cliSessionId,
+            model,
+            thinkingEffort: 'medium',
+            permissionMode: permMode,
+            cwd: realCwd,
+            branch,
+            backgroundIndex: pickNextBg(),
+            status: 'ready',
+            messages: [
+              {
+                id: `msg-fold-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+                role: 'system',
+                author: 'Pong',
+                text: cliSessionId
+                  ? `Folded ${provider} thread (${cliSessionId.slice(0, 10)}) from this device${preview ? `: ${preview}` : '.'}`
+                  : `Folded running ${provider} workspace from this device${preview ? `: ${preview}` : '.'}`,
+                timestamp: now,
+              },
+            ],
+            toolEvents: [],
+            tokenUsage: { input: 0, cached: 0, output: 0, reasoning: 0, contextMax },
+            createdAt: now,
+            updatedAt: now,
+          };
+
+          store.state.sessions.unshift(session);
+          if (cliSessionId) existingCliKeys.add(`${provider}:${cliSessionId}`);
+          existingCwdProvKeys.add(`${provider}:${cwdKey}`);
+          foldedSessions += 1;
+          if (!firstSessionId) firstSessionId = session.id;
+        }
+
+        if (foldedRepos > 0 || foldedSessions > 0) {
+          store.appendAudit({
+            sessionId: firstSessionId || 'device-fold',
+            provider: store.state.profile.defaultProvider || 'claude',
+            tool: 'device_fold',
+            decision: 'allowed',
+            summary: `Folded ${foldedRepos} repos and ${foldedSessions} sessions from local device`,
+            cwd: store.state.projects[0]?.path || homeDir,
+          });
+          refreshDiscovery({ includeResumable: false });
+          analytics.invalidate();
+          broadcast({ type: 'state_sync' });
+        }
+
+        return sendJson(
+          res,
+          200,
+          { foldedRepos, foldedSessions, skippedRepos, skippedSessions, firstSessionId },
+          origin,
+        );
+      }
+
       if (req.method === 'GET' && pathname === '/api/cli-sessions') {
         const resumableSessions = discoverResumableCliSessions(35);
         if (discoveryCache) discoveryCache.resumableSessions = resumableSessions;
@@ -599,6 +804,7 @@ async function startPongDaemon(options = {}) {
         const id = decodeURIComponent(projDelMatch[1]);
         store.state.projects = store.state.projects.filter((p) => p.id !== id);
         store.save();
+        refreshDiscovery({ includeResumable: false });
         analytics.invalidate();
         broadcast({ type: 'state_sync' });
         return sendJson(res, 200, { removed: id }, origin);
@@ -1076,6 +1282,7 @@ async function startPongDaemon(options = {}) {
     agents,
     pty,
     close: async () => {
+      analytics.shutdown();
       await agents.shutdownAllAsync(1800);
       pty.closeAll();
       for (const c of sseClients) {

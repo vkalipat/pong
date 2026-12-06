@@ -1,6 +1,6 @@
 // Docked / slide-over right-hand Details & Quick-Ask drawer for Pong's Dither Overview Board.
 // Inspects real local AgentSessions, live ApprovalCards, or discovered Git Repositories,
-// with collapsible disclosures, inline approval decisions, and a live Quick-Ask composer.
+// with inert-guarded collapsed disclosures, full approval visibility, and per-target Quick-Ask.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { usePong } from '../../lib/pongController';
@@ -27,6 +27,20 @@ export interface OverviewDetailsDrawerProps {
 }
 
 const effortLabelOf = (id: string) => THINKING_EFFORTS.find((e) => e.id === id)?.label ?? id;
+
+const samePath = (a?: string, b?: string) => {
+  if (!a || !b) return false;
+  const na = a.replace(/\/+$/, '');
+  const nb = b.replace(/\/+$/, '');
+  return na === nb || na.toLowerCase() === nb.toLowerCase();
+};
+
+function formatResolvedNote(iso?: string): string {
+  const rel = formatRelativeAge(iso);
+  if (rel === '—') return 'Resolved.';
+  if (rel === 'just now') return 'Resolved just now.';
+  return `Resolved ${rel} ago.`;
+}
 
 function Disclosure({
   title,
@@ -57,7 +71,7 @@ function Disclosure({
         <span>{title}</span>
         {count !== undefined && <span className="dd-acc-count mono">{count}</span>}
       </button>
-      <div className="dd-acc-panel">
+      <div className="dd-acc-panel" inert={!open}>
         <div className="dd-acc-inner">{children}</div>
       </div>
     </section>
@@ -71,9 +85,6 @@ function targetKey(target: OverviewDetailTarget | null): string {
   return `r:${target.repoPath}`;
 }
 
-const samePath = (a?: string, b?: string) =>
-  Boolean(a && b) && a!.replace(/\/+$/, '').toLowerCase() === b!.replace(/\/+$/, '').toLowerCase();
-
 export function OverviewDetailsDrawer({
   open,
   target,
@@ -85,26 +96,46 @@ export function OverviewDetailsDrawer({
 }: OverviewDetailsDrawerProps) {
   const { controller, vm } = usePong();
   const { sessions, approvals, projects } = vm.state;
-  const [draft, setDraft] = useState('');
-  const [note, setNote] = useState('');
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const [notesByApproval, setNotesByApproval] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const currentKeyRef = useRef<string>('none');
+  const prevOpenRef = useRef(false);
 
   const key = targetKey(target);
+  currentKeyRef.current = key;
+  const draft = draftsByKey[key] ?? '';
+  const approvalNote = target?.kind === 'approval' ? (notesByApproval[target.approvalId] ?? '') : '';
 
   useEffect(() => {
     setErrorMsg(null);
-    setNote('');
   }, [key]);
 
+  // Focus the drawer when it opens so keyboard users land inside the active inspector
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      requestAnimationFrame(() => asideRef.current?.focus({ preventScroll: true }));
+    }
+    prevOpenRef.current = open;
+  }, [open]);
+
+  // Escape closes the drawer only when no modal is above it and focus is not editing outside the drawer
   useEffect(() => {
     if (!open) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const el = e.target as HTMLElement | null;
+      const editingOutside =
+        el &&
+        !asideRef.current?.contains(el) &&
+        (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+      if (editingOutside) return;
+      e.preventDefault();
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -117,11 +148,11 @@ export function OverviewDetailsDrawer({
     target?.kind === 'approval' ? approvals.find((a) => a.id === target.approvalId) : undefined;
   const repo: RepoAnalyticsItem | undefined = (() => {
     if (target?.kind !== 'repo') return undefined;
-    const found = analytics?.repos.find((r) => r.path === target.repoPath);
+    const found = analytics?.repos.find((r) => samePath(r.path, target.repoPath));
     if (found) return found;
     const fallbackProj =
-      projects.find((p) => p.path === target.repoPath) ??
-      vm.discovery.discoveredProjects.find((p) => p.path === target.repoPath);
+      projects.find((p) => samePath(p.path, target.repoPath)) ??
+      vm.discovery.discoveredProjects.find((p) => samePath(p.path, target.repoPath));
     if (!fallbackProj) return undefined;
     return {
       id: fallbackProj.id,
@@ -129,7 +160,7 @@ export function OverviewDetailsDrawer({
       path: fallbackProj.path,
       branch: fallbackProj.branch || 'main',
       isGitRepo: fallbackProj.isGitRepo,
-      dirtyCount: 0,
+      dirtyCount: null,
       commitsWeek: 0,
       commitsMonth: 0,
       additionsWeek: 0,
@@ -137,7 +168,7 @@ export function OverviewDetailsDrawer({
       language: 'Code',
       languageColor: '#2dd4bf',
       dailyActivity: Array.from({ length: 14 }, () => 0),
-      activeAgents: sessions.filter((s) => (s.repoRoot || s.cwd) === fallbackProj.path).length,
+      activeAgents: sessions.filter((s) => samePath(s.repoRoot || s.cwd, fallbackProj.path)).length,
     };
   })();
 
@@ -148,7 +179,7 @@ export function OverviewDetailsDrawer({
   const repoCommits = repo
     ? (repo.recentCommits && repo.recentCommits.length > 0
         ? repo.recentCommits
-        : (analytics?.recentCommits ?? []).filter((c) => c.repoPath === repo.path)
+        : (analytics?.recentCommits ?? []).filter((c) => samePath(c.repoPath, repo.path))
       ).slice(0, 6)
     : [];
 
@@ -158,8 +189,16 @@ export function OverviewDetailsDrawer({
     setErrorMsg(null);
     triggerHaptic(decision === 'deny' ? 'levelChange' : 'alignment');
     try {
-      await controller.respondApproval(approval.id, decision, note.trim() || undefined);
-      setNote('');
+      const updated = await controller.respondApproval(approval.id, decision, approvalNote.trim() || undefined);
+      if (!updated) {
+        setErrorMsg('Could not deliver decision to the active CLI process.');
+        return;
+      }
+      setNotesByApproval((prev) => {
+        const next = { ...prev };
+        delete next[approval.id];
+        return next;
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Approval response failed.');
     } finally {
@@ -171,6 +210,7 @@ export function OverviewDetailsDrawer({
     e?.preventDefault();
     const clean = draft.trim();
     if (!clean || submitting) return;
+    const submitKey = key;
     setErrorMsg(null);
 
     if (session) {
@@ -178,12 +218,14 @@ export function OverviewDetailsDrawer({
       setSubmitting(true);
       try {
         const ok = await controller.sendPrompt(clean, session.id);
-        if (ok) {
-          setDraft('');
-          requestAnimationFrame(() => {
-            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-          });
+        if (!ok) {
+          setErrorMsg('Failed to send prompt to agent.');
+          return;
         }
+        setDraftsByKey((prev) => ({ ...prev, [submitKey]: '' }));
+        requestAnimationFrame(() => {
+          if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        });
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to send prompt.');
       } finally {
@@ -193,13 +235,15 @@ export function OverviewDetailsDrawer({
     }
 
     if (repo) {
+      const provider = vm.state.profile.defaultProvider;
+      const perm = vm.state.profile.defaultPermissionMode;
+      // Never silently loosen "ask" to "acceptEdits" when Antigravity cannot honor interactive ask mode
+      if (provider === 'agy' && perm === 'ask') {
+        onOpenLaunchAgent(repo.path, 'new');
+        return;
+      }
       setSubmitting(true);
       try {
-        const provider = vm.state.profile.defaultProvider;
-        const perm =
-          provider === 'agy' && vm.state.profile.defaultPermissionMode === 'ask'
-            ? 'acceptEdits'
-            : vm.state.profile.defaultPermissionMode;
         const created = await controller.createSession({
           cwd: repo.path,
           name: repo.name,
@@ -209,10 +253,18 @@ export function OverviewDetailsDrawer({
           thinkingEffort: 'medium',
           permissionMode: perm,
         });
-        if (created) {
-          setDraft('');
+        if (!created) {
+          setErrorMsg('Could not create agent in this repository.');
+          return;
+        }
+        const ok = await controller.sendPrompt(clean, created.id);
+        if (!ok) {
+          setErrorMsg('Agent created, but initial prompt failed to send.');
+          return;
+        }
+        setDraftsByKey((prev) => ({ ...prev, [submitKey]: '' }));
+        if (currentKeyRef.current === submitKey) {
           onSelectTarget({ kind: 'session', sessionId: created.id });
-          void controller.sendPrompt(clean, created.id);
         }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to launch agent in repository.');
@@ -223,13 +275,13 @@ export function OverviewDetailsDrawer({
   };
 
   const onComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleQuickAsk();
     }
   };
 
-  // Header action link
   const headerAction = (() => {
     if (session) {
       return (
@@ -280,10 +332,13 @@ export function OverviewDetailsDrawer({
 
   return (
     <aside
+      ref={asideRef}
+      tabIndex={-1}
       className="dd-details"
       data-open={open}
       aria-label="Inspector details"
       aria-hidden={!open}
+      inert={!open}
     >
       <header className="dd-details-bar">
         <span className="dd-details-heading">Details</span>
@@ -339,10 +394,11 @@ export function OverviewDetailsDrawer({
             const foundIdx = models.findIndex((m) => m.id === session.model);
             const modelLabel = foundIdx >= 0 ? (models[foundIdx]?.label ?? session.model) : session.model;
             const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === session.thinkingEffort));
-            const totalTok =
-              (session.tokenUsage?.input || 0) +
-              (session.tokenUsage?.cached || 0) +
-              (session.tokenUsage?.output || 0);
+            const inputPlusCache =
+              session.provider === 'codex'
+                ? Math.max(session.tokenUsage?.input || 0, session.tokenUsage?.cached || 0)
+                : (session.tokenUsage?.input || 0) + (session.tokenUsage?.cached || 0);
+            const totalTok = inputPlusCache + (session.tokenUsage?.output || 0);
             const recentTools = [...session.toolEvents].slice(-6).reverse();
             const recentMsgs = session.messages.slice(-5);
 
@@ -522,16 +578,15 @@ export function OverviewDetailsDrawer({
                     <dd className="mono">{approval.provider}</dd>
                   </div>
                   <div>
-                    <dt>Directory</dt>
-                    <dd className="mono" title={approval.cwd}>
-                      {approval.cwd.split('/').filter(Boolean).slice(-1)[0] || approval.cwd}
-                    </dd>
-                  </div>
-                  <div>
                     <dt>Requested</dt>
                     <dd className="mono">{formatRelativeAge(approval.createdAt)}</dd>
                   </div>
                 </dl>
+
+                <div className="dd-cwd-box">
+                  <span className="dd-cwd-label mono">Working directory</span>
+                  <code className="dd-cwd-path mono">{approval.cwd}</code>
+                </div>
 
                 {approval.risks.length > 0 && (
                   <div className="dd-risk-row">
@@ -572,8 +627,10 @@ export function OverviewDetailsDrawer({
                     <input
                       type="text"
                       className="dd-note-input"
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
+                      value={approvalNote}
+                      onChange={(e) =>
+                        setNotesByApproval((prev) => ({ ...prev, [approval.id]: e.target.value }))
+                      }
                       placeholder="Optional audit note…"
                       aria-label="Approval note"
                     />
@@ -593,7 +650,7 @@ export function OverviewDetailsDrawer({
                           disabled={submitting}
                           onClick={() => void handleApprovalDecision('allow-session')}
                         >
-                          Allow safe
+                          Allow safe {approval.toolName} calls for this session
                         </button>
                       )}
                       <button
@@ -608,7 +665,7 @@ export function OverviewDetailsDrawer({
                   </div>
                 ) : (
                   <p className="dd-resolved-note">
-                    {approval.responseNote || `Resolved ${formatRelativeAge(approval.resolvedAt)} ago.`}
+                    {approval.responseNote || formatResolvedNote(approval.resolvedAt)}
                   </p>
                 )}
               </>
@@ -620,9 +677,13 @@ export function OverviewDetailsDrawer({
               <div className="dd-details-status-row">
                 <span className="dd-lang-dot" style={{ background: repo.languageColor }} aria-hidden="true" />
                 <span className="dd-status-text tone-teal">{repo.language}</span>
-                <span className={`dd-tag mono${repo.dirtyCount > 0 ? ' is-dirty' : ''}`}>
-                  {repo.dirtyCount > 0 ? `${repo.dirtyCount} dirty` : 'clean'}
-                </span>
+                {repo.dirtyCount !== null ? (
+                  <span className={`dd-tag mono${repo.dirtyCount > 0 ? ' is-dirty' : ''}`}>
+                    {repo.dirtyCount > 0 ? `${repo.dirtyCount} dirty` : 'clean'}
+                  </span>
+                ) : repo.stale ? (
+                  <span className="dd-tag mono">status unknown</span>
+                ) : null}
               </div>
 
               <h2 className="dd-details-title">{repo.name}</h2>
@@ -678,7 +739,7 @@ export function OverviewDetailsDrawer({
                     ))}
                   </ul>
                 ) : (
-                  <p className="dd-acc-empty">No commits recorded in the last 30 days.</p>
+                  <p className="dd-acc-empty">No recent commits recorded.</p>
                 )}
               </Disclosure>
 
@@ -730,7 +791,7 @@ export function OverviewDetailsDrawer({
               className="dd-composer-input"
               rows={1}
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => setDraftsByKey((prev) => ({ ...prev, [key]: e.target.value }))}
               onKeyDown={onComposerKeyDown}
               placeholder={
                 session

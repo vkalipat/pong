@@ -7,16 +7,18 @@ import { permissionModesForProvider } from '../../lib/pongCatalog';
 import type { McpProbeResult, PermissionMode, ProviderId } from '../../types/pong';
 import { PongLogo } from '../PongLogo';
 import { PixelSelect } from '../widgets/PixelGridPopover';
+import { DeviceSyncPanel } from './DeviceSyncModal';
 import { ModalFrame } from './SettingsModal';
 import '../../styles/extensions.css';
 
-type StepId = 'engines' | 'projects' | 'mcp' | 'launch';
+type StepId = 'scan' | 'engines' | 'projects' | 'mcp' | 'launch';
 
 const STEPS: readonly { readonly id: StepId; readonly label: string }[] = [
-  { id: 'engines', label: '1. Engines' },
-  { id: 'projects', label: '2. Projects' },
-  { id: 'mcp', label: '3. MCP' },
-  { id: 'launch', label: '4. Start' },
+  { id: 'scan', label: '1. Live Scan' },
+  { id: 'engines', label: '2. Engines' },
+  { id: 'projects', label: '3. Projects' },
+  { id: 'mcp', label: '4. MCP' },
+  { id: 'launch', label: '5. Start' },
 ];
 
 export interface OnboardingModalProps {
@@ -30,7 +32,7 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
   const { providers, discoveredProjects, resumableSessions, homeDir } = vm.discovery;
 
   const uid = useId();
-  const [step, setStep] = useState<StepId>('engines');
+  const [step, setStep] = useState<StepId>('scan');
   const [userName, setUserName] = useState(profile.userName || '');
   const [defaultProvider, setDefaultProvider] = useState<ProviderId>(
     providers.find((p) => p.id === profile.defaultProvider && p.available)?.id ??
@@ -312,6 +314,23 @@ export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
         </Liquid>
 
         <div className="ob-body">
+          {step === 'scan' && (
+            <div className="set-pane">
+              <DeviceSyncPanel
+                compact
+                primaryActionLabel="Fold selected into Pong"
+                onFolded={(res, foldedRepoPaths) => {
+                  if (foldedRepoPaths.length > 0) {
+                    setPinnedPaths((prev) => [...new Set([...foldedRepoPaths, ...prev])]);
+                  }
+                  if (res.foldedSessions > 0) {
+                    setStartMode('empty');
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {step === 'engines' && (
             <div className="set-pane">
               <div className="set-group">

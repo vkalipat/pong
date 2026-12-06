@@ -7,6 +7,7 @@ describe('DitherCharts helpers', () => {
     expect(formatCompactCount(42)).toBe('42');
     expect(formatCompactCount(1_250)).toBe('1.3K');
     expect(formatCompactCount(10_000)).toBe('10K');
+    expect(formatCompactCount(999_500)).toBe('1M');
     expect(formatCompactCount(1_500_000)).toBe('1.5M');
     expect(formatCompactCount(-2_400)).toBe('−2.4K');
     expect(formatCompactCount(Number.NaN)).toBe('0');

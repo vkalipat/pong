@@ -4,6 +4,9 @@ import type {
   ApprovalCard,
   AuditEntry,
   AuditVerification,
+  DeviceFoldRequest,
+  DeviceFoldResult,
+  DeviceScanPayload,
   GitDiffResult,
   McpProbeResult,
   McpServerInfo,
@@ -287,5 +290,13 @@ export class DaemonClient {
 
   getAnalytics(refresh = false): Promise<PongAnalyticsPayload> {
     return this.request('GET', `/api/analytics${refresh ? '?refresh=true' : ''}`);
+  }
+
+  scanDevice(): Promise<DeviceScanPayload> {
+    return this.request('GET', '/api/device/scan');
+  }
+
+  foldDevice(input: DeviceFoldRequest): Promise<DeviceFoldResult> {
+    return this.request('POST', '/api/device/fold', input);
   }
 }
