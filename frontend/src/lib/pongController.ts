@@ -12,6 +12,7 @@ import type {
   HalftoneBackground,
   LocalVoiceModelId,
   McpServerInfo,
+  PongAnalyticsPayload,
   PongDiscovery,
   PongProfile,
   PongState,
@@ -760,6 +761,11 @@ export class PongController {
     const res = await this.client.discover();
     this.discovery = res.discovery;
     this.emit();
+  }
+
+  async getAnalytics(refresh = false): Promise<PongAnalyticsPayload | null> {
+    if (!this.client) return null;
+    return this.client.getAnalytics(refresh);
   }
 
   async addProject(projectPath: string, name?: string): Promise<ProjectInfo | null> {

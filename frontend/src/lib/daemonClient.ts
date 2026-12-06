@@ -8,6 +8,7 @@ import type {
   McpProbeResult,
   McpServerInfo,
   PermissionMode,
+  PongAnalyticsPayload,
   PongDiscovery,
   PongProfile,
   PongState,
@@ -282,5 +283,9 @@ export class DaemonClient {
 
   verifyAudit(): Promise<AuditVerification & { readonly auditTrail?: readonly AuditEntry[] }> {
     return this.request('GET', '/api/audit/verify');
+  }
+
+  getAnalytics(refresh = false): Promise<PongAnalyticsPayload> {
+    return this.request('GET', `/api/analytics${refresh ? '?refresh=true' : ''}`);
   }
 }

@@ -7,3 +7,14 @@ export { ReasoningEffortControl, type ReasoningEffortControlProps } from './Reas
 export { PixelGridPopover, PixelSelect } from './PixelGridPopover';
 export { ActionSealStrip, type ActionSealStripProps } from './ActionSealStrip';
 export { AuditChainCanvas, type AuditChainCanvasProps } from './AuditChainCanvas';
+export {
+  DitherActivityChart,
+  DitherDiffBlocks,
+  DitherDigits,
+  DitherMiniBars,
+  DitherSegmented,
+  DitherSparkline,
+  formatCompactCount,
+  formatRelativeAge,
+  type SegmentedOption,
+} from './DitherCharts';

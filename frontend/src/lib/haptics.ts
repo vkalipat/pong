@@ -39,6 +39,30 @@ export function cancelPendingHaptic(): void {
   }
 }
 
+/** Triggers a single native macOS Force Touch haptic detent (no-op when unavailable). */
+export function triggerHaptic(
+  pattern: MacHapticPattern = 'alignment',
+  host: HapticHost = typeof window !== 'undefined' ? (window as unknown as HapticHost) : {},
+): void {
+  const nativeTrigger = host.pongDesktop?.triggerHaptic;
+  if (typeof nativeTrigger === 'function') {
+    try {
+      nativeTrigger(pattern);
+    } catch {
+      // Ignore hardware unavailability
+    }
+    return;
+  }
+  const vib = host.navigator?.vibrate;
+  if (typeof vib === 'function') {
+    try {
+      vib.call(host.navigator, pattern === 'levelChange' ? 14 : 10);
+    } catch {
+      // Ignore browser gesture rejections
+    }
+  }
+}
+
 /** Triggers the distinct tactile feedback cue for an effort bar stage (0..4). */
 export function triggerEffortHaptic(
   level: number,

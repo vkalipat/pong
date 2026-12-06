@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
+const { LocalAnalyticsService } = require('./analytics.cjs');
 const {
   discoverLocalMcpServers,
   discoverLocalProjects,
@@ -135,6 +136,7 @@ async function startPongDaemon(options = {}) {
   }
 
   const agents = new AgentProcessManager();
+  const analytics = new LocalAnalyticsService();
   const pty = new PtyManager();
   const pickFolder = options.pickFolder || null;
   /** @type {Set<{ res: import('node:http').ServerResponse, clientId: string }>} */
@@ -390,6 +392,7 @@ async function startPongDaemon(options = {}) {
       }
       session.branch = readGitBranchQuick(session.cwd) || session.branch;
       session.updatedAt = new Date().toISOString();
+      analytics.invalidate();
       safeSave();
     }
 
@@ -482,7 +485,14 @@ async function startPongDaemon(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/discover') {
         const discovery = refreshDiscovery({ includeResumable: false });
+        analytics.invalidate();
         return sendJson(res, 200, { discovery }, origin);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/analytics') {
+        const force = parsedUrl.searchParams.get('refresh') === 'true';
+        const data = await analytics.compute({ state: store.state, discovery: discoveryCache, force });
+        return sendJson(res, 200, data, origin);
       }
 
       if (req.method === 'GET' && pathname === '/api/cli-sessions') {
@@ -550,6 +560,7 @@ async function startPongDaemon(options = {}) {
           store.state.projects.push(proj);
           store.save();
           refreshDiscovery({ includeResumable: false });
+          analytics.invalidate();
           broadcast({ type: 'state_sync' });
         }
         return sendJson(res, 200, { project: proj }, origin);
@@ -578,6 +589,7 @@ async function startPongDaemon(options = {}) {
         store.state.projects.push(proj);
         store.save();
         refreshDiscovery({ includeResumable: false });
+        analytics.invalidate();
         broadcast({ type: 'state_sync' });
         return sendJson(res, 201, { project: proj }, origin);
       }
@@ -587,6 +599,7 @@ async function startPongDaemon(options = {}) {
         const id = decodeURIComponent(projDelMatch[1]);
         store.state.projects = store.state.projects.filter((p) => p.id !== id);
         store.save();
+        analytics.invalidate();
         broadcast({ type: 'state_sync' });
         return sendJson(res, 200, { removed: id }, origin);
       }
@@ -710,6 +723,7 @@ async function startPongDaemon(options = {}) {
           summary: `${worktreePath ? 'Created worktree agent' : 'Created agent'} ${session.name} in ${session.cwd}`,
           cwd: session.cwd,
         });
+        analytics.invalidate();
         broadcast({ type: 'state_sync' });
         return sendJson(res, 201, { session, project }, origin);
       }
@@ -773,6 +787,7 @@ async function startPongDaemon(options = {}) {
           store.state.sessions = store.state.sessions.filter((s) => s.id !== session.id);
           store.state.approvals = store.state.approvals.filter((a) => a.sessionId !== session.id);
           store.save();
+          analytics.invalidate();
           broadcast({ type: 'state_sync' });
           return sendJson(res, 200, { deleted: session.id }, origin);
         }

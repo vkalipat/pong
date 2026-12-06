@@ -294,3 +294,69 @@ export interface ThroughputPoint {
   readonly value: number;
   readonly marker?: 'hold' | 'blocked';
 }
+
+export type AnalyticsRangeId = 'today' | 'week' | 'month';
+
+export interface RepoAnalyticsItem {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly branch: string;
+  readonly isGitRepo: boolean;
+  readonly dirtyCount: number;
+  readonly commitsWeek: number;
+  readonly commitsMonth: number;
+  readonly additionsWeek: number;
+  readonly deletionsWeek: number;
+  readonly lastCommitAt?: string;
+  readonly lastCommitSubject?: string;
+  readonly language: string;
+  readonly languageColor: string;
+  readonly dailyActivity: readonly number[];
+  readonly activeAgents: number;
+  readonly recentCommits?: readonly RecentCommitItem[];
+}
+
+export interface AnalyticsSeriesMeta {
+  readonly key: string;
+  readonly label: string;
+  readonly color: string;
+  readonly path: string;
+}
+
+export interface AnalyticsRangeBundle {
+  readonly id: AnalyticsRangeId;
+  readonly label: string;
+  readonly caption: string;
+  readonly commitsTotal: number;
+  readonly commitsDelta: number;
+  readonly commitSpark: readonly number[];
+  readonly toolCount: number;
+  readonly toolDelta: number;
+  readonly toolSuccessRate: number;
+  readonly toolSpark: readonly number[];
+  readonly totalTokens: number;
+  readonly totalCostUsd: number;
+  readonly labels: readonly string[];
+  readonly seriesMeta: readonly AnalyticsSeriesMeta[];
+  readonly series: Readonly<Record<string, readonly number[]>>;
+  readonly lines: Readonly<Record<string, { readonly added: number; readonly removed: number }>>;
+}
+
+export interface RecentCommitItem {
+  readonly hash: string;
+  readonly subject: string;
+  readonly author: string;
+  readonly repoName: string;
+  readonly repoPath: string;
+  readonly timestamp: string;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface PongAnalyticsPayload {
+  readonly generatedAt: string;
+  readonly repos: readonly RepoAnalyticsItem[];
+  readonly ranges: Readonly<Record<AnalyticsRangeId, AnalyticsRangeBundle>>;
+  readonly recentCommits: readonly RecentCommitItem[];
+}

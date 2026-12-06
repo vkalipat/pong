@@ -11,6 +11,7 @@ const { isUnsafeIcloudPath, parseCodexTomlMcps, redactCommandString, sanitizeEnd
 const { createGitWorktree, getGitDiff, listWorkspaceFiles, parseUnifiedDiff, removeGitWorktree } = require('./workspaceOps.cjs');
 const { makeProjectId, PongStateStore, verifyAuditTrail } = require('./stateStore.cjs');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
+const { LocalAnalyticsService, buildRangeBundle, parseGitLogStream } = require('./analytics.cjs');
 const { startPongDaemon } = require('./server.cjs');
 
 const tempDirs: string[] = [];
@@ -301,5 +302,117 @@ console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'conv-a
     } finally {
       await daemon.close();
     }
+  }, 15_000);
+});
+
+describe('LocalAnalyticsService & /api/analytics', () => {
+  it('parses git numstat logs (including binary rows) and computes range bundles', () => {
+    const nowSec = Math.floor(Date.now() / 1000) - 3600;
+    const raw = [
+      `@@PONG_COMMIT@@abcdef1234567890\x1f${nowSec}\x1fVedant\x1fAdd dither dashboard`,
+      '120\t14\tsrc/OverviewBoard.tsx',
+      '-\t-\tassets/logo.png',
+      `@@PONG_COMMIT@@1234567abcdef999\x1f${nowSec - 7200}\x1fVedant\x1fInitial setup`,
+      '40\t0\tREADME.md',
+    ].join('\n');
+    const commits = parseGitLogStream(raw, 'pong', '/tmp/pong');
+    expect(commits).toHaveLength(2);
+    expect(commits[0]).toMatchObject({ hash: 'abcdef1', additions: 120, deletions: 14, subject: 'Add dither dashboard' });
+    expect(commits[1]).toMatchObject({ hash: '1234567', additions: 40, deletions: 0 });
+
+    const bundle = buildRangeBundle(
+      'week',
+      commits,
+      [
+        { timestamp: new Date().toISOString(), decision: 'tool-ok' },
+        { timestamp: new Date().toISOString(), decision: 'tool-error' },
+      ],
+      [{ tokenUsage: { input: 1000, cached: 500, output: 250 }, costUsd: 0.04 }],
+      Date.now(),
+    );
+    expect(bundle.commitsTotal).toBe(2);
+    expect(bundle.seriesMeta[0]).toMatchObject({ key: 'pong' });
+    expect(bundle.lines.pong).toEqual({ added: 160, removed: 14 });
+    expect(bundle.toolCount).toBe(2);
+    expect(bundle.toolSuccessRate).toBe(50);
+    expect(bundle.totalTokens).toBe(1750);
+    expect(bundle.totalCostUsd).toBeCloseTo(0.04, 5);
   });
+
+  it('collects real local git commit stats over GET /api/analytics without blocking', async () => {
+    const dataDir = makeTempDir('pong-an-data-');
+    const repoDir = makeTempDir('pong-an-repo-');
+    const git = (args: string[]) =>
+      execFileSync('git', args, {
+        cwd: repoDir,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 't@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 't@example.com',
+        },
+        stdio: 'pipe',
+      });
+    git(['init', '-b', 'main']);
+    fs.writeFileSync(path.join(repoDir, 'package.json'), '{"name":"demo"}\n');
+    fs.writeFileSync(path.join(repoDir, 'index.ts'), 'export const x = 1;\n');
+    git(['add', '.']);
+    git(['commit', '-m', 'First real commit']);
+    fs.writeFileSync(path.join(repoDir, 'index.ts'), 'export const x = 2;\nexport const y = 3;\n');
+    git(['add', '.']);
+    git(['commit', '-m', 'Second real commit']);
+    fs.writeFileSync(path.join(repoDir, 'dirty.txt'), 'uncommitted\n');
+
+    const svc = new LocalAnalyticsService();
+    const direct = await svc.compute({
+      state: {
+        projects: [
+          { id: 'p1', name: 'demo-repo', path: repoDir, isGitRepo: true },
+          // Duplicate case-variant / symlink-like alias should deduplicate cleanly
+          { id: 'p2', name: 'demo-repo', path: `${repoDir}/`, isGitRepo: true },
+        ],
+        sessions: [],
+        auditTrail: [],
+      },
+      discovery: { discoveredProjects: [] },
+      force: true,
+    });
+    expect(direct.repos).toHaveLength(1);
+    expect(direct.repos[0]?.recentCommits?.length).toBe(2);
+    expect(direct.repos[0]).toMatchObject({
+      name: 'demo-repo',
+      branch: 'main',
+      commitsWeek: 2,
+      dirtyCount: 1,
+      language: 'TypeScript',
+    });
+    expect(direct.repos[0].dailyActivity).toHaveLength(14);
+    expect(direct.repos[0].dailyActivity.reduce((a: number, b: number) => a + b, 0)).toBe(2);
+    expect(direct.ranges.week.commitsTotal).toBe(2);
+    expect(direct.recentCommits[0]?.subject).toBe('Second real commit');
+
+    const daemon = await startPongDaemon({ dataDir, port: 0, skipLock: true });
+    try {
+      const addRes = await fetch(`${daemon.url}/api/projects`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
+        body: JSON.stringify({ path: repoDir, name: 'demo-repo' }),
+      });
+      expect(addRes.status).toBe(201);
+
+      const res = await fetch(`${daemon.url}/api/analytics?refresh=true`, {
+        headers: { 'x-pong-token': daemon.token },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      const canonicalRepoDir = fs.realpathSync.native(repoDir);
+      const found = body.repos.find((r: { path: string }) => r.path === canonicalRepoDir);
+      expect(found).toBeDefined();
+      expect(found.commitsWeek).toBe(2);
+      expect(found.dirtyCount).toBe(1);
+    } finally {
+      await daemon.close();
+    }
+  }, 15_000);
 });
