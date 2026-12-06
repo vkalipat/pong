@@ -2,6 +2,7 @@
 // and Recommended notch. Supports compact mode when mounted inside the chatbar Effort popover.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useCockpit } from '../../lib/cockpitController';
+import { cancelPendingHaptic, triggerEffortHaptic } from '../../lib/haptics';
 import { THINKING_EFFORTS } from '../../lib/orgConfig';
 import type { ThinkingEffort } from '../../types/cockpit';
 
@@ -117,6 +118,7 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
   const [trackW, setTrackW] = useState(0);
   const [reduced, setReduced] = useState(prefersReducedMotion);
   const [morphed, setMorphed] = useState(false);
+  const [detentTick, setDetentTick] = useState(0);
 
   const palette = useRef({ teal: '#2dd4bf', ice: '#38bdf8', gold: '#fbbf24', white: '#f0fdfa', deep: '#062a2a', accent: '#2dd4bf' });
   palette.current.accent = mix('#2dd4bf', accentHex, 0.35);
@@ -261,6 +263,8 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     dragRef.current = null;
   }, [session?.id]);
 
+  useEffect(() => () => cancelPendingHaptic(), []);
+
   const burst = (next: number) => {
     if (reduced) return;
     const colors = ['#2dd4bf', '#fbbf24', '#f0fdfa', '#38bdf8'];
@@ -285,6 +289,8 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     const target = THINKING_EFFORTS[clamped];
     if (!session || !target || clamped === level) return;
     setMorphed(true);
+    setDetentTick((n) => n + 1);
+    triggerEffortHaptic(clamped);
     controller.updateSessionThinking(session.id, target.id);
     burst(clamped);
   };
@@ -395,7 +401,9 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
         <canvas className="gb-burst" ref={burstRef} style={{ left: thumbX, width: BURST, height: BURST }} aria-hidden="true" />
         {trackW > 0 ? (
           <span className="gb-thumb" style={{ left: thumbX }} aria-hidden="true">
-            <BrainIcon />
+            <span key={detentTick} className={detentTick > 0 ? 'gb-thumb-pop' : undefined}>
+              <BrainIcon />
+            </span>
           </span>
         ) : null}
       </div>

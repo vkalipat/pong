@@ -7,6 +7,7 @@ dist/
 frontend/dist/
 release/
 frontend/build/*.iconset/
+frontend/electron/native/*.node
 *.tsbuildinfo
 video/out/
 video/public/sfx/

@@ -1,5 +1,7 @@
-// Sandboxed preload bridge exposing minimal read-only desktop environment metadata.
-const { contextBridge } = require('electron');
+// Sandboxed preload bridge exposing minimal desktop environment metadata and validated macOS haptics.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const HAPTIC_PATTERNS = new Set(['generic', 'alignment', 'levelChange']);
 
 contextBridge.exposeInMainWorld(
   'pongDesktop',
@@ -7,5 +9,10 @@ contextBridge.exposeInMainWorld(
     isDesktop: true,
     isMacApp: process.platform === 'darwin',
     platform: process.platform,
+    triggerHaptic: (pattern) => {
+      if (process.platform === 'darwin' && HAPTIC_PATTERNS.has(pattern)) {
+        ipcRenderer.send('pong:haptic', pattern);
+      }
+    },
   }),
 );

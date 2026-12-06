@@ -133,8 +133,9 @@ export interface SlackMentionEvent {
 }
 
 export type LocalVoiceModelId =
-  | 'onnx-community/moonshine-tiny-ONNX'
+  | 'Workmind/moonshine-streaming-small-ONNX'
   | 'onnx-community/moonshine-base-ONNX'
+  | 'onnx-community/moonshine-tiny-ONNX'
   | 'onnx-community/whisper-tiny.en'
   | 'onnx-community/whisper-base.en';
 

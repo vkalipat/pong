@@ -7,4 +7,3 @@ export { ReasoningEffortControl, type ReasoningEffortControlProps } from './Reas
 export { PixelGridPopover, PixelSelect } from './PixelGridPopover';
 export { CibaSealStrip, type CibaSealStripProps } from './CibaSealStrip';
 export { AuditChainCanvas, type AuditChainCanvasProps } from './AuditChainCanvas';
-export { FleetPulseCanvas, type FleetPulseCanvasProps } from './FleetPulseCanvas';

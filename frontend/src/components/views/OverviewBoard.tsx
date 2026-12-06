@@ -1,6 +1,6 @@
-// Central floating frosted-glass Overview command board matching the left and right sidebars:
-// live status pulse header, reticle-accented Liquid tabs, integrated hairline Approvals queue,
-// reticle-framed Agent tiles + Quick Launch strip, and integrated hash-chained Audit Trail.
+// Central Overview board: calm header with reticle-accented Liquid tabs, focused Approvals queue
+// (pending items first, resolved tucked behind a toggle), minimal Agents grid + compact templates,
+// and integrated hash-chained Audit Trail with optical chain visualization.
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { Liquid } from 'liquid-gooey';
@@ -8,7 +8,7 @@ import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarPropsForSession, sessionDisplayTitle } from '../../lib/agentAvatars';
 import { CLAUDE_MODELS, CREW_TEMPLATES, THINKING_EFFORTS } from '../../lib/orgConfig';
-import type { AgentSession } from '../../types/cockpit';
+import type { AgentSession, DecisionCard } from '../../types/cockpit';
 import {
   DecisionAskCard,
   isCardActionablyPending,
@@ -18,7 +18,6 @@ import {
   useLiveClock,
 } from './AgentChatView';
 import { AuditTrailView } from './AuditTrailView';
-import { FleetPulseCanvas } from '../widgets';
 import '../../styles/extensions.css';
 
 export type OverviewSectionId = 'approvals' | 'agents' | 'trail';
@@ -56,29 +55,34 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
   const [section, setSection] = useState<OverviewSectionId>('approvals');
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [directives, setDirectives] = useState<Record<string, string>>({});
+  const [showResolved, setShowResolved] = useState(false);
 
   const cards = useMemo(() => sortDecisionCards(allCards, vm.state.activeSessionId), [allCards, vm.state.activeSessionId]);
   const now = useLiveClock(maxPendingStepUpExpiry(cards));
   const pendingKey = cards
     .map((c) => `${c.id}:${isCardActionablyPending(c, now) ? '1' : '0'}`)
     .join(',');
-  const { livePendingCount, pendingBySession } = useMemo(() => {
+  const { pendingCards, resolvedCards, livePendingCount, pendingBySession } = useMemo(() => {
     const map = new Map<string, number>();
-    let count = 0;
+    const pending: DecisionCard[] = [];
+    const resolved: DecisionCard[] = [];
     for (const c of cards) {
       if (isCardActionablyPending(c, now)) {
-        count += 1;
+        pending.push(c);
         map.set(c.sessionId, (map.get(c.sessionId) ?? 0) + 1);
+      } else {
+        resolved.push(c);
       }
     }
-    return { livePendingCount: count, pendingBySession: map };
-    // Recompute map only when actionable pending set actually changes (not every 1s clock tick)
+    return { pendingCards: pending, resolvedCards: resolved, livePendingCount: pending.length, pendingBySession: map };
+    // Recompute split only when actionable pending set changes (not every 1s clock tick)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingKey]);
+  }, [pendingKey, cards]);
+
   const chainChecking = vm.telemetry.trailRevision !== vm.telemetry.verifiedTrailRevision;
   const chainValid = vm.telemetry.trailVerification.valid;
-  const chainTone = chainChecking ? 'amber' : chainValid ? 'green' : 'rose';
-  const chainLabel = chainChecking ? 'Checking chain' : chainValid ? 'Chain intact' : 'Chain broken';
+  const summaryTone = !chainValid ? 'rose' : livePendingCount > 0 ? 'amber' : 'green';
+  const chainSummary = chainChecking ? 'Checking chain' : chainValid ? 'Chain intact' : 'Chain broken';
 
   // Moving liquid tab indicator with micro-dither sheen & corner reticles
   const tabWrapRef = useRef<HTMLDivElement>(null);
@@ -149,35 +153,73 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
     onOpenAgentChat(created.id);
   };
 
+  const renderCard = (card: DecisionCard) => {
+    const target = sessionForCard(card.sessionId, card.crewId);
+    const bg = target ? getHalftoneByIndex(target.backgroundIndex) : undefined;
+    const agentLabel = target && bg ? sessionDisplayTitle(target, bg) : undefined;
+    const openTarget = target ? () => onOpenAgentChat(target.id) : undefined;
+    const targetAv = target
+      ? avatarPropsForSession(
+          target,
+          vm.telemetry.activeRuns[target.id],
+          target.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
+        )
+      : undefined;
+    const agentAvatar = target && bg && targetAv ? (
+      <BotAvatar
+        type={targetAv.type}
+        state={targetAv.state}
+        speed={targetAv.speed}
+        whirl={targetAv.whirl}
+        glasses={targetAv.glasses}
+        headphones={targetAv.headphones}
+        color={bg.horizonHex}
+        shading="plastic"
+        size={18}
+        theme="dark"
+      />
+    ) : undefined;
+    return card.kind === 'step-up' ? (
+      <StepUpApprovalCard
+        key={card.id}
+        card={card}
+        now={now}
+        busy={busy.has(card.id)}
+        agentLabel={agentLabel}
+        agentAvatar={agentAvatar}
+        integrated
+        onOpenAgent={openTarget}
+        onApprove={(opts) => run(card.id, () => controller.approveStepUp(card.id, opts))}
+        onDeny={(note) => run(card.id, () => controller.denyStepUpCard(card.id, note))}
+        onRevise={(directive) => run(card.id, () => controller.requestCardRevision(card.id, directive))}
+      />
+    ) : (
+      <DecisionAskCard
+        key={card.id}
+        card={card}
+        busy={busy.has(card.id)}
+        agentLabel={agentLabel}
+        agentAvatar={agentAvatar}
+        integrated
+        onOpenAgent={openTarget}
+        onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
+        onSendGuidance={(directive) => controller.sendDirectiveToSession(card.sessionId, directive)}
+      />
+    );
+  };
+
   return (
     <section className="ov-board" aria-label="Overview board">
       <header className="ov-head">
         <div className="ov-head-top">
           <div className="ov-head-left">
             <h1 className="ov-title">Overview</h1>
-            <div className="ov-stat-strip" aria-label="Workspace summary">
-              <span className="ov-stat">
-                <span className={`ov-dot ${livePendingCount > 0 ? 'amber' : 'green'}`} aria-hidden="true" />
-                <span className="mono">{livePendingCount} pending</span>
+            <span className="ov-summary mono" aria-label="Workspace summary">
+              <span className={`ov-dot ${summaryTone}`} aria-hidden="true" />
+              <span>
+                {livePendingCount} pending · {sessions.length} agents · {chainSummary}
               </span>
-              <span className="ov-stat">
-                <span className="ov-dot teal" aria-hidden="true" />
-                <span className="mono">{sessions.length} agents</span>
-              </span>
-              <span className="ov-stat">
-                <span className={`ov-dot ${chainTone}`} aria-hidden="true" />
-                <span className="mono">{chainLabel}</span>
-              </span>
-              <span className="ov-stat">
-                <span className="ov-dot green" aria-hidden="true" />
-                <span className="mono">
-                  {(() => {
-                    const n = vm.state.orgConfig.importedSetup.mcpServers.filter((m) => m.enabled).length;
-                    return `${n} ${n === 1 ? 'connector' : 'connectors'}`;
-                  })()}
-                </span>
-              </span>
-            </div>
+            </span>
           </div>
 
           <Liquid
@@ -236,13 +278,6 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
             ))}
           </Liquid>
         </div>
-
-        <FleetPulseCanvas
-          sessions={sessions}
-          activeRuns={vm.telemetry.activeRuns}
-          pendingBySession={pendingBySession}
-          onOpenAgent={onOpenAgentChat}
-        />
       </header>
 
       <div
@@ -251,232 +286,205 @@ export function OverviewBoard({ onOpenAgentChat }: OverviewBoardProps) {
         aria-labelledby={`${uid}-tab-${section}`}
         className="ov-body"
       >
-        {section === 'approvals' && (
-          <div className="ov-queue">
-            {cards.map((card) => {
-              const target = sessionForCard(card.sessionId, card.crewId);
-              const bg = target ? getHalftoneByIndex(target.backgroundIndex) : undefined;
-              const agentLabel = target && bg ? sessionDisplayTitle(target, bg) : undefined;
-              const openTarget = target ? () => onOpenAgentChat(target.id) : undefined;
-              const targetAv = target
-                ? avatarPropsForSession(
-                    target,
-                    vm.telemetry.activeRuns[target.id],
-                    target.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
-                  )
-                : undefined;
-              const agentAvatar = target && bg && targetAv ? (
-                <BotAvatar
-                  type={targetAv.type}
-                  state={targetAv.state}
-                  speed={targetAv.speed}
-                  whirl={targetAv.whirl}
-                  glasses={targetAv.glasses}
-                  headphones={targetAv.headphones}
-                  color={bg.horizonHex}
-                  shading="plastic"
-                  size={18}
-                  theme="dark"
-                />
-              ) : undefined;
-              return card.kind === 'step-up' ? (
-                <StepUpApprovalCard
-                  key={card.id}
-                  card={card}
-                  now={now}
-                  busy={busy.has(card.id)}
-                  agentLabel={agentLabel}
-                  agentAvatar={agentAvatar}
-                  integrated
-                  onOpenAgent={openTarget}
-                  onApprove={(opts) => run(card.id, () => controller.approveStepUp(card.id, opts))}
-                  onDeny={(note) => run(card.id, () => controller.denyStepUpCard(card.id, note))}
-                  onRevise={(directive) => run(card.id, () => controller.requestCardRevision(card.id, directive))}
-                />
+        <div className="ov-inner">
+          {section === 'approvals' && (
+            <div className="ov-queue">
+              {pendingCards.length > 0 ? (
+                pendingCards.map(renderCard)
               ) : (
-                <DecisionAskCard
-                  key={card.id}
-                  card={card}
-                  busy={busy.has(card.id)}
-                  agentLabel={agentLabel}
-                  agentAvatar={agentAvatar}
-                  integrated
-                  onOpenAgent={openTarget}
-                  onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
-                  onSendGuidance={(directive) => controller.sendDirectiveToSession(card.sessionId, directive)}
-                />
-              );
-            })}
-            {cards.length === 0 && <div className="ov-empty">All approvals clear.</div>}
-          </div>
-        )}
+                <div className="ov-empty">All approvals clear.</div>
+              )}
 
-        {section === 'agents' && (
-          <div className="ov-agents-wrap">
-            <div className="ov-section-bar">
-              <h2 className="ov-section-label">Active agents</h2>
-              <span className="ov-section-count mono">{sessions.length}</span>
-            </div>
-
-            <div className="ov-agent-grid">
-              {sessions.map((s) => {
-                const bg = getHalftoneByIndex(s.backgroundIndex);
-                const title = sessionDisplayTitle(s, bg);
-                const pending = pendingBySession.get(s.id) ?? 0;
-                const activeRun = vm.telemetry.activeRuns[s.id];
-                const meta = statusMeta(activeRun ? 'running' : s.status, pending);
-                const av = avatarPropsForSession(
-                  s,
-                  activeRun,
-                  s.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
-                );
-                const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === s.thinkingEffort));
-                const modelIdx = Math.max(0, CLAUDE_MODELS.findIndex((m) => m.id === s.model));
-                const draft = directives[s.id] ?? '';
-
-                const cycleModel = () => {
-                  const next = CLAUDE_MODELS[(modelIdx + 1) % CLAUDE_MODELS.length]!;
-                  controller.updateSessionModel(s.id, next.id);
-                };
-
-                const cycleEffort = () => {
-                  const next = THINKING_EFFORTS[(effortIdx + 1) % THINKING_EFFORTS.length]!;
-                  controller.updateSessionThinking(s.id, next.id);
-                };
-
-                const submitDirective = (e: FormEvent) => {
-                  e.preventDefault();
-                  const clean = draft.trim();
-                  if (!clean) return;
-                  controller.sendDirectiveToSession(s.id, clean);
-                  setDirectives((prev) => ({ ...prev, [s.id]: '' }));
-                };
-
-                return (
-                  <article
-                    key={s.id}
-                    className="ov-agent-card"
-                    style={
-                      {
-                        '--row-sky': bg.skyHex,
-                        '--row-horizon': bg.horizonHex,
-                      } as CSSProperties
-                    }
-                  >
-                    <div className="ov-agent-banner">
-                      <img src={bg.src} alt={bg.description} />
-                      <span className="hl-reticle tl" aria-hidden="true" />
-                      <span className="hl-reticle tr" aria-hidden="true" />
-                      <span className="hl-reticle bl" aria-hidden="true" />
-                      <span className="hl-reticle br" aria-hidden="true" />
-                      {pending > 0 && (
-                        <span className="ov-banner-badge mono">{pending} waiting</span>
-                      )}
-                    </div>
-
-                    <div className="ov-agent-card-body">
-                      <div className="ov-agent-row-top">
-                        <BotAvatar
-                          type={av.type}
-                          state={av.state}
-                          speed={av.speed}
-                          whirl={av.whirl}
-                          glasses={av.glasses}
-                          headphones={av.headphones}
-                          color={bg.horizonHex}
-                          shading="plastic"
-                          size={28}
-                          theme="dark"
-                          interactive
-                        />
-                        <div className="ov-agent-titles">
-                          <h3 className="card-title">{title}</h3>
-                          <span className="ov-status-pill">
-                            <span className={`ov-dot ${meta.tone}`} aria-hidden="true" />
-                            <span>{activeRun ? activeRun.label : meta.label}</span>
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="ov-agent-meta">
-                        <button
-                          type="button"
-                          className="ov-meta-chip is-interactive"
-                          title="Switch model"
-                          aria-label={`Model for ${title}: ${shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}. Click to switch.`}
-                          onClick={cycleModel}
-                        >
-                          {shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}
-                        </button>
-                        <button
-                          type="button"
-                          className="ov-meta-chip is-interactive"
-                          title="Switch reasoning effort"
-                          aria-label={`Effort for ${title}: ${labelOf(THINKING_EFFORTS, s.thinkingEffort)}. Click to switch.`}
-                          onClick={cycleEffort}
-                        >
-                          <span className="iv-effort-dot" data-level={effortIdx} aria-hidden="true" />
-                          <span>{labelOf(THINKING_EFFORTS, s.thinkingEffort)}</span>
-                        </button>
-                        <button
-                          className="ov-open-btn"
-                          type="button"
-                          aria-label={`Open chat with ${title}`}
-                          onClick={() => onOpenAgentChat(s.id)}
-                        >
-                          Open
-                        </button>
-                      </div>
-
-                      <form className="ov-directive-form" onSubmit={submitDirective}>
-                        <input
-                          className="ov-directive-input"
-                          type="text"
-                          value={draft}
-                          onChange={(e) => setDirectives((prev) => ({ ...prev, [s.id]: e.target.value }))}
-                          placeholder={`Send instruction to ${title}…`}
-                          aria-label={`Direct instruction to ${title}`}
-                        />
-                        <button
-                          className="compact-btn"
-                          type="submit"
-                          disabled={draft.trim().length === 0}
-                        >
-                          Send
-                        </button>
-                      </form>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-
-            <div className="ov-section-bar is-spaced">
-              <h2 className="ov-section-label">Quick launch</h2>
-              <span className="ov-section-count mono">Templates</span>
-            </div>
-
-            <div className="ov-tpl-list">
-              {CREW_TEMPLATES.filter((t) => t.id !== 'custom').map((t) => (
-                <div key={t.id} className="ov-tpl-row">
-                  <span className="ov-dot teal" aria-hidden="true" />
-                  <h3 className="ov-tpl-name">{t.name}</h3>
-                  <span className="ov-tpl-model mono">{shortModelLabel(labelOf(CLAUDE_MODELS, t.defaultModel))}</span>
+              {resolvedCards.length > 0 && (
+                <div className="ov-resolved-section">
                   <button
-                    className="ov-open-btn"
                     type="button"
+                    className="ov-resolved-toggle"
+                    aria-expanded={showResolved}
+                    onClick={() => setShowResolved((v) => !v)}
+                  >
+                    <span>Resolved</span>
+                    <span className="mono">{resolvedCards.length}</span>
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={showResolved ? 'is-open' : undefined}
+                      aria-hidden="true"
+                    >
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
+                  {showResolved && <div className="ov-queue">{resolvedCards.map(renderCard)}</div>}
+                </div>
+              )}
+            </div>
+          )}
+
+          {section === 'agents' && (
+            <div className="ov-agents-wrap">
+              <div className="ov-section-bar">
+                <h2 className="ov-section-label">Active agents</h2>
+                <span className="ov-section-count mono">{sessions.length}</span>
+              </div>
+
+              <div className="ov-agent-grid">
+                {sessions.map((s) => {
+                  const bg = getHalftoneByIndex(s.backgroundIndex);
+                  const title = sessionDisplayTitle(s, bg);
+                  const pending = pendingBySession.get(s.id) ?? 0;
+                  const activeRun = vm.telemetry.activeRuns[s.id];
+                  const meta = statusMeta(activeRun ? 'running' : s.status, pending);
+                  const av = avatarPropsForSession(
+                    s,
+                    activeRun,
+                    s.id === vm.state.activeSessionId ? vm.state.composer.voiceStatus : undefined,
+                  );
+                  const effortIdx = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === s.thinkingEffort));
+                  const modelIdx = Math.max(0, CLAUDE_MODELS.findIndex((m) => m.id === s.model));
+                  const draft = directives[s.id] ?? '';
+
+                  const cycleModel = () => {
+                    const next = CLAUDE_MODELS[(modelIdx + 1) % CLAUDE_MODELS.length]!;
+                    controller.updateSessionModel(s.id, next.id);
+                  };
+
+                  const cycleEffort = () => {
+                    const next = THINKING_EFFORTS[(effortIdx + 1) % THINKING_EFFORTS.length]!;
+                    controller.updateSessionThinking(s.id, next.id);
+                  };
+
+                  const submitDirective = (e: FormEvent) => {
+                    e.preventDefault();
+                    const clean = draft.trim();
+                    if (!clean) return;
+                    controller.sendDirectiveToSession(s.id, clean);
+                    setDirectives((prev) => ({ ...prev, [s.id]: '' }));
+                  };
+
+                  return (
+                    <article
+                      key={s.id}
+                      className="ov-agent-card"
+                      style={
+                        {
+                          '--row-sky': bg.skyHex,
+                          '--row-horizon': bg.horizonHex,
+                        } as CSSProperties
+                      }
+                    >
+                      <div className="ov-agent-accent" aria-hidden="true" />
+                      <div className="ov-agent-card-body">
+                        <div className="ov-agent-row-top">
+                          <BotAvatar
+                            type={av.type}
+                            state={av.state}
+                            speed={av.speed}
+                            whirl={av.whirl}
+                            glasses={av.glasses}
+                            headphones={av.headphones}
+                            color={bg.horizonHex}
+                            shading="plastic"
+                            size={30}
+                            theme="dark"
+                            interactive
+                          />
+                          <div className="ov-agent-titles">
+                            <h3 className="card-title">{title}</h3>
+                            <span className="ov-status-pill">
+                              <span className={`ov-dot ${meta.tone}`} aria-hidden="true" />
+                              <span>{activeRun ? activeRun.label : meta.label}</span>
+                            </span>
+                          </div>
+                          {pending > 0 && (
+                            <span className="ov-waiting-pill mono">{pending} waiting</span>
+                          )}
+                        </div>
+
+                        <div className="ov-agent-meta">
+                          <button
+                            type="button"
+                            className="ov-meta-chip is-interactive"
+                            title="Switch model"
+                            aria-label={`Model for ${title}: ${shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}. Click to switch.`}
+                            onClick={cycleModel}
+                          >
+                            {shortModelLabel(labelOf(CLAUDE_MODELS, s.model))}
+                          </button>
+                          <button
+                            type="button"
+                            className="ov-meta-chip is-interactive"
+                            title="Switch reasoning effort"
+                            aria-label={`Effort for ${title}: ${labelOf(THINKING_EFFORTS, s.thinkingEffort)}. Click to switch.`}
+                            onClick={cycleEffort}
+                          >
+                            <span className="iv-effort-dot" data-level={effortIdx} aria-hidden="true" />
+                            <span>{labelOf(THINKING_EFFORTS, s.thinkingEffort)}</span>
+                          </button>
+                          <button
+                            className="ov-open-btn"
+                            type="button"
+                            aria-label={`Open chat with ${title}`}
+                            onClick={() => onOpenAgentChat(s.id)}
+                          >
+                            Open
+                          </button>
+                        </div>
+
+                        <form className="ov-directive-form" onSubmit={submitDirective}>
+                          <input
+                            className="ov-directive-input"
+                            type="text"
+                            value={draft}
+                            onChange={(e) => setDirectives((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                            placeholder={`Message ${title}…`}
+                            aria-label={`Direct instruction to ${title}`}
+                          />
+                          <button
+                            className="compact-btn"
+                            type="submit"
+                            disabled={draft.trim().length === 0}
+                          >
+                            Send
+                          </button>
+                        </form>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="ov-section-bar is-spaced">
+                <h2 className="ov-section-label">Templates</h2>
+                <span className="ov-section-count mono">Quick launch</span>
+              </div>
+
+              <div className="ov-tpl-grid">
+                {CREW_TEMPLATES.filter((t) => t.id !== 'custom').map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="ov-tpl-card"
                     aria-label={`Launch ${t.name}`}
                     onClick={() => deployTemplate(t.id)}
                   >
-                    Launch
+                    <span className="ov-tpl-card-name">{t.name}</span>
+                    <span className="ov-tpl-card-meta mono">
+                      {shortModelLabel(labelOf(CLAUDE_MODELS, t.defaultModel))}
+                    </span>
                   </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {section === 'trail' && <AuditTrailView integrated onHijackCreated={() => setSection('approvals')} />}
+          {section === 'trail' && <AuditTrailView integrated onHijackCreated={() => setSection('approvals')} />}
+        </div>
       </div>
     </section>
   );

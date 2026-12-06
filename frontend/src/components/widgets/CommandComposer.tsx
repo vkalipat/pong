@@ -105,7 +105,14 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
   const transcribing = status === 'transcribing';
   const busy = listening || transcribing;
 
-  const mic = useMicrophone();
+  const mic = useMicrophone({
+    constraints: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
 
   const [open, setOpen] = useState<{ id: PopoverId; anchor: HTMLElement } | null>(null);
   const [sentHint, setSentHint] = useState(false);

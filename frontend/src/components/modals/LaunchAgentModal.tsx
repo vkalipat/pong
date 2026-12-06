@@ -1,5 +1,5 @@
 // Launch a new Pong agent with a unique landmark dither scene, avatar, model, and focused tools.
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
 import { useCockpit } from '../../lib/cockpitController';
 import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halftoneAllocator';
@@ -12,6 +12,7 @@ import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
 const MAX_NAME = 40;
+const CUSTOM_ENV_SENTINEL = '__custom_env__';
 
 export interface LaunchAgentModalProps {
   readonly onClose: () => void;
@@ -20,13 +21,27 @@ export interface LaunchAgentModalProps {
 
 export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) {
   const { controller, vm } = useCockpit();
-  const { orgConfig, slackWorkspace, backgroundAssignments } = vm.state;
+  const { orgConfig, sessions, slackWorkspace, backgroundAssignments } = vm.state;
 
   const nextScene = getHalftoneByIndex(allocateNextHalftoneIndex(Object.values(backgroundAssignments)));
   const customConnectors = getCustomMcpServers(orgConfig);
+  const envPresets = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const candidate of [orgConfig.pingOneSandboxEnv, orgConfig.pingOneHomeEnv, ...sessions.map((s) => s.environment)]) {
+      const clean = candidate?.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [orgConfig.pingOneSandboxEnv, orgConfig.pingOneHomeEnv, sessions]);
+
   const [name, setName] = useState('');
   const [model, setModel] = useState<ClaudeModelId>(orgConfig.defaultModel);
-  const [environment, setEnvironment] = useState(orgConfig.pingOneSandboxEnv);
+  const [environment, setEnvironment] = useState(orgConfig.pingOneSandboxEnv || envPresets[0] || 'bank-demo');
+  const [customEnvMode, setCustomEnvMode] = useState(false);
   const [selectedTools, setSelectedTools] = useState<string[]>(['pingone', 'terminal']);
   const [selectedMcps, setSelectedMcps] = useState<string[]>(() =>
     customConnectors.filter((c) => c.enabled).map((c) => c.id),
@@ -61,6 +76,11 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
     onClose();
   };
 
+  const envOptions = [
+    ...envPresets.map((env) => ({ value: env, label: env })),
+    { value: CUSTOM_ENV_SENTINEL, label: 'Custom environment…' },
+  ];
+
   return (
     <ModalFrame title="New Agent" onClose={onClose}>
       <form className="modal-form" onSubmit={submit}>
@@ -85,19 +105,48 @@ export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) 
               onChange={(next) => setModel(next)}
             />
           </div>
-          <label className="field">
+          <div className="field">
             <span className="field-label">Environment</span>
-            <input
-              className="field-input mono"
-              list="pong-env-options"
-              value={environment}
-              onChange={(e) => setEnvironment(e.target.value)}
-            />
-            <datalist id="pong-env-options">
-              <option value={orgConfig.pingOneSandboxEnv} />
-              <option value={orgConfig.pingOneHomeEnv} />
-            </datalist>
-          </label>
+            {customEnvMode ? (
+              <div className="custom-select-row">
+                <input
+                  className="field-input mono"
+                  aria-label="Custom environment"
+                  placeholder="sandbox-env"
+                  value={environment}
+                  onChange={(e) => setEnvironment(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="custom-select-back"
+                  title="Choose from saved environments"
+                  onClick={() => {
+                    setCustomEnvMode(false);
+                    if (!envPresets.includes(environment) && envPresets[0]) {
+                      setEnvironment(envPresets[0]);
+                    }
+                  }}
+                >
+                  List
+                </button>
+              </div>
+            ) : (
+              <PixelSelect
+                label="Environment"
+                className="field-input mono"
+                value={envPresets.includes(environment) ? environment : (envPresets[0] ?? CUSTOM_ENV_SENTINEL)}
+                options={envOptions}
+                onChange={(next) => {
+                  if (next === CUSTOM_ENV_SENTINEL) {
+                    setCustomEnvMode(true);
+                    setEnvironment('');
+                  } else {
+                    setEnvironment(next);
+                  }
+                }}
+              />
+            )}
+          </div>
         </div>
 
         <div className="field">

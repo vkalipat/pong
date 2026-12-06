@@ -26,6 +26,11 @@ const MIME_TYPES = Object.freeze({
 });
 
 const ALLOWED_PERMISSIONS = new Set(['media', 'clipboard-sanitized-write']);
+const ALLOWED_HAPTIC_PATTERNS = new Set(['generic', 'alignment', 'levelChange']);
+
+function isValidHapticPattern(pattern) {
+  return typeof pattern === 'string' && ALLOWED_HAPTIC_PATTERNS.has(pattern);
+}
 
 function mimeForFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
@@ -203,6 +208,7 @@ module.exports = {
   isSafeExternalUrl,
   isAllowedNavigationUrl,
   isAllowedPermission,
+  isValidHapticPattern,
   resolveAppAssetPath,
   parseByteRange,
 };

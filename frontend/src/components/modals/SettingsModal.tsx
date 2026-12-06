@@ -1,7 +1,6 @@
 // Unified Pong Settings dialog matching the frosted floating-panel design system:
 // PingOne Gate, Model Route, MCP Connectors, and Slack Routing with live connection tests.
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Liquid } from 'liquid-gooey';
 import { useCockpit } from '../../lib/cockpitController';
 import { getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { parseImportedMcpJson, validateOrgConfig } from '../../lib/orgConfig';
@@ -311,6 +310,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
   const selectedBinding = slackBindings.find((b) => b.handle === handle);
   const channelOptions = selectedBinding?.channels.length ? selectedBinding.channels : slackWorkspace.defaultChannels;
   const [channel, setChannel] = useState(channelOptions[0] ?? '#pong-demo');
+  const [customChannelMode, setCustomChannelMode] = useState(false);
   const [sender, setSender] = useState(org.userDisplayName || 'Owner');
   const [text, setText] = useState('Build the retail bank demo tenant in bank-demo');
 
@@ -326,6 +326,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
 
   const pickHandle = (next: string) => {
     setPickedHandle(next);
+    setCustomChannelMode(false);
     const b = slackBindings.find((x) => x.handle === next);
     const opts = b?.channels.length ? b.channels : slackWorkspace.defaultChannels;
     setChannel(opts[0] ?? '#pong-demo');
@@ -489,24 +490,18 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
     >
       <div className="set-shell">
         <nav className="set-nav" aria-label="Settings sections">
-          <Liquid
+          <div
             ref={navRef}
-            className="set-nav-liquid"
-            blur={4}
-            contrast={20}
-            fill="#ffffff"
-            shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+            className="set-nav-track"
             role="tablist"
             aria-orientation="vertical"
           >
             {navPill.height > 0 && (
-              <Liquid.Item effect="move" move={{ springiness: 0.56, wobble: 0.4, stretch: 0.28, trail: 0.5 }}>
-                <span
-                  className="set-nav-pill"
-                  style={{ transform: `translateY(${navPill.top}px)`, height: navPill.height }}
-                  aria-hidden="true"
-                />
-              </Liquid.Item>
+              <div
+                className="set-nav-pill"
+                style={{ transform: `translateY(${navPill.top}px)`, height: navPill.height }}
+                aria-hidden="true"
+              />
             )}
             {SETTINGS_TABS.map((item, idx) => (
               <button
@@ -528,7 +523,7 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
                 {item.label}
               </button>
             ))}
-          </Liquid>
+          </div>
         </nav>
 
         <div
@@ -967,16 +962,48 @@ export function SettingsModal({ initialTab = 'pingone', onClose, onOpenOnboardin
                         options={slackBindings.map((b) => ({ value: b.handle, label: b.handle }))}
                         onChange={pickHandle}
                       />
-                      <input
-                        className="set-input mono"
-                        list="pong-slack-channels"
-                        value={channel}
-                        aria-label="Channel"
-                        onChange={(e) => setChannel(e.target.value)}
-                      />
-                      <datalist id="pong-slack-channels">
-                        {channelOptions.map((c) => <option key={c} value={c} />)}
-                      </datalist>
+                      {customChannelMode ? (
+                        <div className="custom-select-row">
+                          <input
+                            className="set-input mono"
+                            value={channel}
+                            placeholder="#channel"
+                            aria-label="Channel"
+                            onChange={(e) => setChannel(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="custom-select-back"
+                            title="Choose from configured channels"
+                            onClick={() => {
+                              setCustomChannelMode(false);
+                              if (!channelOptions.includes(channel) && channelOptions[0]) {
+                                setChannel(channelOptions[0]);
+                              }
+                            }}
+                          >
+                            List
+                          </button>
+                        </div>
+                      ) : (
+                        <PixelSelect
+                          label="Channel"
+                          className="set-input mono"
+                          value={channelOptions.includes(channel) ? channel : (channelOptions[0] ?? '__custom_ch__')}
+                          options={[
+                            ...channelOptions.map((c) => ({ value: c, label: c })),
+                            { value: '__custom_ch__', label: 'Custom channel…' },
+                          ]}
+                          onChange={(next) => {
+                            if (next === '__custom_ch__') {
+                              setCustomChannelMode(true);
+                              setChannel('#');
+                            } else {
+                              setChannel(next);
+                            }
+                          }}
+                        />
+                      )}
                       <input
                         className="set-input"
                         value={sender}

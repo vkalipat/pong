@@ -4,13 +4,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { app, BrowserWindow, Menu, protocol, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, protocol, session, shell, systemPreferences } = require('electron');
 const {
   APP_ORIGIN,
   APP_SCHEME,
   isAllowedNavigationUrl,
   isAllowedPermission,
   isSafeExternalUrl,
+  isValidHapticPattern,
   parseByteRange,
   resolveAppAssetPath,
   resolveDevUrl,
@@ -47,6 +48,39 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow = null;
+let nativeHaptics = null;
+
+function loadNativeHaptics() {
+  if (process.platform !== 'darwin') return null;
+  const unpackedDir = __dirname.replace(/app\.asar(?=[\\/]|$)/, 'app.asar.unpacked');
+  const candidates = [
+    path.join(unpackedDir, 'native', 'pong_haptics.node'),
+    path.join(__dirname, 'native', 'pong_haptics.node'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const mod = require(candidate);
+      if (mod && typeof mod.perform === 'function') return mod;
+    } catch {
+      // Try next path or fall back silently when addon isn't built
+    }
+  }
+  return null;
+}
+
+function registerHapticsIpc() {
+  nativeHaptics = loadNativeHaptics();
+  ipcMain.on('pong:haptic', (event, pattern) => {
+    if (!nativeHaptics || !isValidHapticPattern(pattern)) return;
+    const senderUrl = event.senderFrame?.url || event.sender?.getURL() || '';
+    if (!isAllowedNavigationUrl(senderUrl, DEV_ORIGIN)) return;
+    try {
+      nativeHaptics.perform(pattern);
+    } catch {
+      // Ignore hardware/system-preference no-ops
+    }
+  });
+}
 
 function buildAppMenu() {
   const isMac = process.platform === 'darwin';
@@ -297,6 +331,7 @@ if (!gotLock) {
     app.setName('Pong');
     registerAppProtocol();
     configurePermissions();
+    registerHapticsIpc();
     buildAppMenu();
     createMainWindow();
 

@@ -248,7 +248,7 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
     <ModalFrame
       title="Pong"
       subtitle="Workspace setup"
-      icon={<PongLogo size={28} badge />}
+      icon={<PongLogo size={26} />}
       wide
       onClose={onSkip}
       headerActions={

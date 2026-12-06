@@ -5,6 +5,7 @@ import {
   checkLocalModelInstalled,
   createSttController,
   getLocalVoiceModel,
+  padAudioToFrameMultiple,
   type SttWorkerPort,
   type SttWorkerRequest,
 } from './localSttClient';
@@ -27,20 +28,33 @@ const jsonResponse = (body: unknown, ok = true) =>
   ({ ok, json: async () => body }) as unknown as Response;
 
 describe('LOCAL_VOICE_MODELS', () => {
-  it('lists the four MIT models with Moonshine Tiny as default', () => {
+  it('lists the five MIT models with Moonshine v2 Small as default', () => {
     expect(LOCAL_VOICE_MODELS.map((m) => m.id)).toEqual([
-      'onnx-community/moonshine-tiny-ONNX',
+      'Workmind/moonshine-streaming-small-ONNX',
       'onnx-community/moonshine-base-ONNX',
+      'onnx-community/moonshine-tiny-ONNX',
       'onnx-community/whisper-tiny.en',
       'onnx-community/whisper-base.en',
     ]);
-    expect(DEFAULT_LOCAL_VOICE_MODEL_ID).toBe('onnx-community/moonshine-tiny-ONNX');
+    expect(DEFAULT_LOCAL_VOICE_MODEL_ID).toBe('Workmind/moonshine-streaming-small-ONNX');
     for (const m of LOCAL_VOICE_MODELS) {
       expect(m.license).toBe('MIT');
       expect(m.sampleRate).toBe(16000);
       expect(m.localBasePath).toBe(`/models/${m.id}/`);
     }
     expect(getLocalVoiceModel('onnx-community/whisper-base.en').approxSizeMb).toBe(85);
+  });
+
+  it('zero-pads PCM audio to a clean 80-sample multiple for Moonshine v2', () => {
+    const exact = new Float32Array(160).fill(0.5);
+    expect(padAudioToFrameMultiple(exact)).toBe(exact);
+
+    const unaligned = new Float32Array(85).fill(0.25);
+    const padded = padAudioToFrameMultiple(unaligned);
+    expect(padded.length).toBe(160);
+    expect(padded[84]).toBe(0.25);
+    expect(padded[85]).toBe(0);
+    expect(padded[159]).toBe(0);
   });
 });
 

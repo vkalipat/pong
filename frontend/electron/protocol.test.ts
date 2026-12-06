@@ -116,5 +116,12 @@ describe('desktop protocol security', () => {
     expect(proto.parseByteRange('bytes=400-', 500)).toEqual({ invalid: false, start: 400, end: 499 });
     expect(proto.parseByteRange('bytes=-50', 500)).toEqual({ invalid: false, start: 450, end: 499 });
     expect(proto.parseByteRange('bytes=600-700', 500)).toEqual({ invalid: true });
+
+    // Native haptic pattern allowlist
+    expect(proto.isValidHapticPattern('generic')).toBe(true);
+    expect(proto.isValidHapticPattern('alignment')).toBe(true);
+    expect(proto.isValidHapticPattern('levelChange')).toBe(true);
+    expect(proto.isValidHapticPattern('invalid')).toBe(false);
+    expect(proto.isValidHapticPattern(123)).toBe(false);
   });
 });

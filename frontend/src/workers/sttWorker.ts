@@ -4,6 +4,7 @@ import { env, pipeline, type AutomaticSpeechRecognitionPipeline, type ProgressIn
 import {
   LOCAL_MODELS_BASE_PATH,
   checkLocalModelInstalled,
+  padAudioToFrameMultiple,
   type SttWorkerRequest,
   type SttWorkerResponse,
 } from '../lib/localSttClient';
@@ -45,7 +46,10 @@ async function loadModel(modelId: Extract<SttWorkerRequest, { type: 'init' }>['m
     await previous.dispose().catch(() => undefined);
   }
   const asr = (await pipeline('automatic-speech-recognition', modelId, {
-    dtype: 'q8', // the *_quantized.onnx files install-voice-model.mjs downloads
+    dtype: {
+      encoder_model: 'q8',
+      decoder_model_merged: 'q8',
+    }, // the *_quantized.onnx files install-voice-model.mjs downloads
     device: 'wasm',
     local_files_only: local,
     progress_callback: onProgress,
@@ -64,7 +68,8 @@ async function transcribe(request: Extract<SttWorkerRequest, { type: 'transcribe
     return;
   }
   try {
-    const output = await activeAsr(request.audio);
+    const padded = padAudioToFrameMultiple(request.audio);
+    const output = await activeAsr(padded);
     const text = (Array.isArray(output) ? output.map((o) => o.text).join(' ') : output.text).trim();
     post({ type: request.final ? 'final' : 'partial', requestId: request.requestId, text });
   } catch (error) {

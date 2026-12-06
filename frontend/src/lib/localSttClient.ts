@@ -2,26 +2,37 @@
 import type { LocalVoiceModelId, LocalVoiceModelSpec, VoiceModelInstallStatus } from '../types/cockpit';
 
 export const LOCAL_MODELS_BASE_PATH = '/models/';
+export const MOONSHINE_FRAME_SAMPLES = 80; // 5 ms @ 16 kHz required by Moonshine v2 frontend
 
 export const LOCAL_VOICE_MODELS: readonly LocalVoiceModelSpec[] = [
   {
-    id: 'onnx-community/moonshine-tiny-ONNX',
-    label: 'Moonshine Tiny',
+    id: 'Workmind/moonshine-streaming-small-ONNX',
+    label: 'Moonshine v2 Small',
     family: 'moonshine',
-    approxSizeMb: 31,
+    approxSizeMb: 162,
     sampleRate: 16000,
-    localBasePath: `${LOCAL_MODELS_BASE_PATH}onnx-community/moonshine-tiny-ONNX/`,
-    description: 'Default. Fastest on-device English transcription.',
+    localBasePath: `${LOCAL_MODELS_BASE_PATH}Workmind/moonshine-streaming-small-ONNX/`,
+    description: 'Default. Latest Moonshine v2 architecture (123M, ~7.8% WER) for accurate on-device English.',
     license: 'MIT',
   },
   {
     id: 'onnx-community/moonshine-base-ONNX',
-    label: 'Moonshine Base',
+    label: 'Moonshine v1 Base',
     family: 'moonshine',
     approxSizeMb: 70,
     sampleRate: 16000,
     localBasePath: `${LOCAL_MODELS_BASE_PATH}onnx-community/moonshine-base-ONNX/`,
-    description: 'More accurate Moonshine, still fast on-device.',
+    description: 'Compact Moonshine v1 base model for lower memory footprints.',
+    license: 'MIT',
+  },
+  {
+    id: 'onnx-community/moonshine-tiny-ONNX',
+    label: 'Moonshine v1 Tiny',
+    family: 'moonshine',
+    approxSizeMb: 31,
+    sampleRate: 16000,
+    localBasePath: `${LOCAL_MODELS_BASE_PATH}onnx-community/moonshine-tiny-ONNX/`,
+    description: 'Smallest Moonshine v1 footprint for constrained devices.',
     license: 'MIT',
   },
   {
@@ -41,12 +52,22 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModelSpec[] = [
     approxSizeMb: 85,
     sampleRate: 16000,
     localBasePath: `${LOCAL_MODELS_BASE_PATH}onnx-community/whisper-base.en/`,
-    description: 'OpenAI Whisper base, English only. Most accurate, slowest.',
+    description: 'OpenAI Whisper base, English only.',
     license: 'MIT',
   },
 ];
 
-export const DEFAULT_LOCAL_VOICE_MODEL_ID: LocalVoiceModelId = 'onnx-community/moonshine-tiny-ONNX';
+export const DEFAULT_LOCAL_VOICE_MODEL_ID: LocalVoiceModelId = 'Workmind/moonshine-streaming-small-ONNX';
+
+/** Zero-pads 16 kHz PCM audio to a clean multiple of `frameSamples` (80 = 5 ms for Moonshine v2). */
+export function padAudioToFrameMultiple(audio: Float32Array, frameSamples = MOONSHINE_FRAME_SAMPLES): Float32Array {
+  if (audio.length === 0 || frameSamples <= 1) return audio;
+  const rem = audio.length % frameSamples;
+  if (rem === 0) return audio;
+  const padded = new Float32Array(audio.length + (frameSamples - rem));
+  padded.set(audio);
+  return padded;
+}
 
 export function getLocalVoiceModel(modelId: LocalVoiceModelId): LocalVoiceModelSpec {
   return LOCAL_VOICE_MODELS.find((m) => m.id === modelId) ?? LOCAL_VOICE_MODELS[0]!;

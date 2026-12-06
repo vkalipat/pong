@@ -205,7 +205,7 @@ describe('CockpitStore cards, composer, Slack', () => {
     store.addAttachment(attachment);
     store.addAttachment(attachment);
     const { composer } = store.getState();
-    expect(composer).toMatchObject({ draft: 'build a bank tenant', voiceStatus: 'listening', voiceModelId: 'onnx-community/moonshine-tiny-ONNX' });
+    expect(composer).toMatchObject({ draft: 'build a bank tenant', voiceStatus: 'listening', voiceModelId: 'Workmind/moonshine-streaming-small-ONNX' });
     expect(composer.attachments).toEqual([attachment]);
     store.removeAttachment('f1');
     expect(store.getState().composer.attachments).toEqual([]);

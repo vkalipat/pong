@@ -2,16 +2,13 @@ import { useId } from 'react';
 
 export interface PongLogoProps {
   readonly size?: number;
-  readonly badge?: boolean;
   readonly active?: boolean;
   readonly className?: string;
 }
 
-/** Pong mark: twin PingOne Gate paddles framing a kinetic teal rally orb. */
-export function PongLogo({ size = 24, badge = true, active = false, className }: PongLogoProps) {
+/** Pong mark on a transparent background: twin PingOne Gate paddles framing a kinetic teal rally orb. */
+export function PongLogo({ size = 24, active = false, className }: PongLogoProps) {
   const uid = useId();
-  const bgId = `${uid}-bg`;
-  const rimId = `${uid}-rim`;
   const padId = `${uid}-pad`;
   const glowId = `${uid}-glow`;
   const orbId = `${uid}-orb`;
@@ -26,21 +23,12 @@ export function PongLogo({ size = 24, badge = true, active = false, className }:
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={bgId} x1="2" y1="1" x2="30" y2="31" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#142230" />
-          <stop offset="100%" stopColor="#070c12" />
-        </linearGradient>
-        <linearGradient id={rimId} x1="2" y1="1" x2="30" y2="31" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.38" />
-          <stop offset="55%" stopColor="#ffffff" stopOpacity="0.12" />
-          <stop offset="100%" stopColor="#5eead4" stopOpacity="0.32" />
-        </linearGradient>
         <linearGradient id={padId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#ffffff" />
           <stop offset="100%" stopColor="#cbd5e1" />
         </linearGradient>
         <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#5eead4" stopOpacity="0.55" />
+          <stop offset="0%" stopColor="#5eead4" stopOpacity="0.6" />
           <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0" />
         </radialGradient>
         <radialGradient id={orbId} cx="35%" cy="30%" r="70%">
@@ -50,25 +38,13 @@ export function PongLogo({ size = 24, badge = true, active = false, className }:
         </radialGradient>
       </defs>
 
-      {badge && (
-        <rect
-          x="1"
-          y="1"
-          width="30"
-          height="30"
-          rx="8"
-          fill={`url(#${bgId})`}
-          stroke={`url(#${rimId})`}
-          strokeWidth="1"
-        />
-      )}
-      <rect x="6.5" y="7" width="3.5" height="12.5" rx="1.75" fill={`url(#${padId})`} />
-      <rect x="22" y="12.5" width="3.5" height="12.5" rx="1.75" fill={`url(#${padId})`} />
-      <circle cx="12.6" cy="14.3" r="1.15" fill="#5eead4" fillOpacity="0.45" className="pong-logo-trail" />
+      <rect x="4.5" y="4.5" width="4" height="15" rx="2" fill={`url(#${padId})`} />
+      <rect x="23.5" y="12.5" width="4" height="15" rx="2" fill={`url(#${padId})`} />
+      <circle cx="11.6" cy="13.8" r="1.2" fill="#5eead4" fillOpacity="0.45" className="pong-logo-trail" />
       <g className="pong-logo-orb">
-        <circle cx="16.5" cy="16.2" r="6" fill={`url(#${glowId})`} />
-        <circle cx="16.5" cy="16.2" r="3.2" fill={`url(#${orbId})`} />
-        <circle cx="15.5" cy="15.2" r="0.85" fill="#ffffff" fillOpacity="0.88" />
+        <circle cx="16.4" cy="16.2" r="7" fill={`url(#${glowId})`} />
+        <circle cx="16.4" cy="16.2" r="3.6" fill={`url(#${orbId})`} />
+        <circle cx="15.3" cy="15.1" r="0.95" fill="#ffffff" fillOpacity="0.88" />
       </g>
     </svg>
   );

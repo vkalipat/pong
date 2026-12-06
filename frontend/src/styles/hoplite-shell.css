@@ -29,12 +29,13 @@
   --leading-body: 1.5;
   --leading-meta: 1.4;
 
-  /* Balanced frosted glass: landmark shines cleanly through while text stays crisp over bright areas */
+  /* Left rail stays airy and clear; workspace panels, right inspector, and modals are high-opacity for effortless reading */
   --glass-rail: linear-gradient(180deg, rgba(6, 10, 15, 0.44) 0%, rgba(6, 10, 15, 0.62) 100%);
-  --glass-head: rgba(6, 10, 15, 0.48);
-  --glass-panel: rgba(7, 11, 17, 0.72);
+  --glass-inspector: linear-gradient(180deg, rgba(9, 13, 20, 0.88) 0%, rgba(7, 11, 17, 0.93) 100%);
+  --glass-head: rgba(9, 13, 20, 0.86);
+  --glass-panel: rgba(10, 14, 21, 0.90);
   --glass-panel-hover: rgba(255, 255, 255, 0.10);
-  --glass-modal: rgba(10, 16, 24, 0.56);
+  --glass-modal: rgba(10, 15, 22, 0.95);
   --glass-control: rgba(255, 255, 255, 0.13);
   --glass-control-hover: rgba(255, 255, 255, 0.21);
 
@@ -849,16 +850,16 @@ html[data-desktop="mac"] .hl-tray::before {
   position: relative;
   min-height: 0;
   height: 100%;
-  background: var(--glass-rail);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  background: var(--glass-inspector);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid var(--glass-box-border);
   border-radius: var(--r-box);
   box-shadow: var(--glass-box-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 
 .hl-inspector-body {
@@ -906,7 +907,7 @@ html[data-desktop="mac"] .hl-tray::before {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 20px 11px;
-  background: rgba(6, 10, 16, 0.34);
+  background: rgba(6, 10, 16, 0.64);
   border-bottom: 1px solid var(--line-soft);
   flex-shrink: 0;
 }

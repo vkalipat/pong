@@ -15,8 +15,9 @@
     "typecheck": "tsc --noEmit",
     "install:voice-model": "node scripts/install-voice-model.mjs",
     "app:icon": "node scripts/build-mac-icon.mjs",
-    "app:dev": "PONG_DEV_URL=http://127.0.0.1:5173 electron electron/main.cjs",
-    "app:dmg": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64"
+    "app:haptics": "node scripts/build-mac-haptics.mjs",
+    "app:dev": "npm run app:haptics && PONG_DEV_URL=http://127.0.0.1:5173 electron electron/main.cjs",
+    "app:dmg": "npm run build && npm run app:haptics && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg --arm64"
   },
   "build": {
     "appId": "com.pingidentity.pong",
@@ -33,7 +34,11 @@
       "electron/main.cjs",
       "electron/preload.cjs",
       "electron/protocol.cjs",
+      "electron/native/pong_haptics.node",
       "!node_modules/**/*"
+    ],
+    "asarUnpack": [
+      "electron/native/*.node"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",

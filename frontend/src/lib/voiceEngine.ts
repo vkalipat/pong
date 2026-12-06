@@ -262,7 +262,7 @@ export function resampleTo16kMono(input: Float32Array, sourceSampleRate: number)
 const PCM_TAP_NAME = 'pong-pcm-tap';
 const PCM_TAP_SOURCE = `
 class PongPcmTap extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
+  constructor() { super(); this.buf = new Float32Array(512); this.n = 0; }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
     if (ch) {
@@ -333,6 +333,9 @@ export class VoiceAudioCapture {
     }
     const context = this.deps.createAudioContext?.() ?? new AudioContext();
     try {
+      if (context.state === 'suspended' && typeof context.resume === 'function') {
+        await context.resume();
+      }
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
       analyser.fftSize = ANALYSER_FFT_SIZE;

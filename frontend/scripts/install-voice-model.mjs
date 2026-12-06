@@ -16,6 +16,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_MODELS_DIR = path.resolve(__dirname, '..', 'public', 'models');
 
 const MODEL_FILES = {
+  'Workmind/moonshine-streaming-small-ONNX': [
+    'config.json',
+    'generation_config.json',
+    'preprocessor_config.json',
+    'processor_config.json',
+    'special_tokens_map.json',
+    'tokenizer.json',
+    'tokenizer_config.json',
+    'onnx/encoder_model_quantized.onnx',
+    'onnx/decoder_model_merged_quantized.onnx',
+  ],
   'onnx-community/moonshine-tiny-ONNX': [
     'config.json',
     'generation_config.json',
@@ -64,7 +75,7 @@ const MODEL_FILES = {
   ],
 };
 
-const modelId = process.argv[2] ?? 'onnx-community/moonshine-tiny-ONNX';
+const modelId = process.argv[2] ?? 'Workmind/moonshine-streaming-small-ONNX';
 const files = MODEL_FILES[modelId];
 
 if (!files) {
