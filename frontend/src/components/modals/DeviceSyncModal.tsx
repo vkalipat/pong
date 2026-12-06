@@ -16,11 +16,31 @@ import { ModalFrame } from './SettingsModal';
 import '../../styles/overview-dither.css';
 
 function runningKey(a: RunningDeviceAgent): string {
-  return a.cliSessionId ? `cli:${a.provider}:${a.cliSessionId}` : `live:${a.provider}:${a.cwd}`;
+  return a.cliSessionId ? `cli:${a.provider}:${a.cliSessionId}` : `live:${a.provider}:${a.pid}`;
 }
 
 function sessionKey(s: DeviceScanSession): string {
   return `cli:${s.provider}:${s.cliSessionId}`;
+}
+
+function computeVisibleSlices(scan: DeviceScanPayload, compact: boolean) {
+  const seenRunKeys = new Set<string>();
+  const uniqueRunning: RunningDeviceAgent[] = [];
+  for (const a of scan.runningAgents) {
+    const k = runningKey(a);
+    if (seenRunKeys.has(k)) continue;
+    seenRunKeys.add(k);
+    uniqueRunning.push(a);
+  }
+  const extraRecentAll = scan.recentSessions.filter((s) => !seenRunKeys.has(sessionKey(s)));
+  // Place unfolded items first so hidden folded threads never block newly available sessions
+  const visibleRecent = [...extraRecentAll]
+    .sort((a, b) => Number(a.alreadyFolded) - Number(b.alreadyFolded))
+    .slice(0, compact ? 6 : 12);
+  const visibleRepos = [...scan.repositories]
+    .sort((a, b) => Number(a.alreadyFolded) - Number(b.alreadyFolded))
+    .slice(0, compact ? 10 : 18);
+  return { uniqueRunning, visibleRecent, visibleRepos };
 }
 
 export interface DeviceSyncPanelProps {
@@ -61,21 +81,21 @@ export function DeviceSyncPanel({
       setScan(data);
       onScanLoaded?.(data);
 
-      // Smart default selection: all un-folded live running agents, top 4 recent CLI threads,
-      // and active repos from live agents / dev servers / recent sessions (up to 8).
+      // Select defaults ONLY from the visible lists so nothing hidden is ever silently folded
+      const { uniqueRunning: visRun, visibleRecent: visRec, visibleRepos: visRep } = computeVisibleSlices(data, compact);
       const nextRepos = new Set<string>();
-      for (const r of data.repositories) {
+      for (const r of visRep) {
         if (r.alreadyFolded) continue;
         if (r.source !== 'local-scan' || nextRepos.size < 4) {
           if (nextRepos.size < 8) nextRepos.add(r.path);
         }
       }
       const nextSess = new Set<string>();
-      for (const a of data.runningAgents) {
+      for (const a of visRun) {
         if (!a.alreadyFolded) nextSess.add(runningKey(a));
       }
       let addedRecent = 0;
-      for (const s of data.recentSessions) {
+      for (const s of visRec) {
         if (s.alreadyFolded) continue;
         const k = sessionKey(s);
         if (nextSess.has(k)) continue;
@@ -93,25 +113,15 @@ export function DeviceSyncPanel({
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
-  }, [controller, onScanLoaded]);
+  }, [controller, onScanLoaded, compact]);
 
   useEffect(() => {
     void runScan();
   }, [runScan]);
 
-  // Separate recent sessions that are NOT already listed as live running agents to avoid visual duplication
-  const { uniqueRunning, additionalRecent } = useMemo(() => {
-    if (!scan) return { uniqueRunning: [], additionalRecent: [] };
-    const seenRunKeys = new Set<string>();
-    const uniqueRunningList: RunningDeviceAgent[] = [];
-    for (const a of scan.runningAgents) {
-      const k = runningKey(a);
-      if (seenRunKeys.has(k)) continue;
-      seenRunKeys.add(k);
-      uniqueRunningList.push(a);
-    }
-    const extraRecent = scan.recentSessions.filter((s) => !seenRunKeys.has(sessionKey(s)));
-    return { uniqueRunning: uniqueRunningList, additionalRecent: extraRecent.slice(0, compact ? 6 : 12) };
+  const { uniqueRunning, visibleRecent: additionalRecent, visibleRepos } = useMemo(() => {
+    if (!scan) return { uniqueRunning: [], visibleRecent: [], visibleRepos: [] };
+    return computeVisibleSlices(scan, compact);
   }, [scan, compact]);
 
   const toggleRepo = (p: string) => {
@@ -137,7 +147,7 @@ export function DeviceSyncPanel({
   const selectAllAvailable = () => {
     if (!scan) return;
     triggerHaptic('alignment');
-    setSelectedRepos(new Set(scan.repositories.filter((r) => !r.alreadyFolded).map((r) => r.path)));
+    setSelectedRepos(new Set(visibleRepos.filter((r) => !r.alreadyFolded).map((r) => r.path)));
     const allS = new Set<string>();
     for (const a of uniqueRunning) if (!a.alreadyFolded) allS.add(runningKey(a));
     for (const s of additionalRecent) if (!s.alreadyFolded) allS.add(sessionKey(s));
@@ -167,6 +177,7 @@ export function DeviceSyncPanel({
             cwd: a.cwd,
             repoRoot: a.repoRoot,
             cliSessionId: a.cliSessionId,
+            livePid: a.pid,
             title: a.title,
             preview: a.preview,
           });
@@ -179,23 +190,25 @@ export function DeviceSyncPanel({
             cwd: s.cwd,
             repoRoot: s.repoRoot,
             cliSessionId: s.cliSessionId,
+            livePid: s.livePid,
             title: s.title,
             preview: s.preview,
           });
         }
       }
 
-      const repoPaths = [...selectedRepos];
+      const repoPaths = [...selectedRepos].filter((p) => visibleRepos.some((r) => r.path === p && !r.alreadyFolded));
       const res = await controller.foldDevice({ repoPaths, sessions: sessionsToFold });
       if (!res) {
         setError('Could not fold items while daemon is offline.');
         return;
       }
+      // Notify parent immediately before rescanning so onboarding pinnedPaths stays synchronized
+      onFolded?.(res, res.foldedProjectPaths ?? repoPaths);
       setFoldBanner(
         `Folded ${res.foldedRepos} ${res.foldedRepos === 1 ? 'repository' : 'repositories'} and ${res.foldedSessions} ${res.foldedSessions === 1 ? 'session' : 'sessions'} into Pong.`,
       );
       await runScan();
-      onFolded?.(res, repoPaths);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fold device sessions.');
     } finally {
@@ -206,7 +219,7 @@ export function DeviceSyncPanel({
   return (
     <div className="ds-panel">
       <div className="ds-top">
-        <div className="ds-summary-strip mono">
+        <div className="ds-summary-strip mono" aria-live="polite">
           {loading ? (
             <span className="ds-scan-pill">
               <span className="ov-dot teal" aria-hidden="true" />
@@ -356,9 +369,9 @@ export function DeviceSyncPanel({
               <span className="ds-sec-title">Repositories</span>
               <span className="ds-sec-meta mono">Active checkouts &amp; local dev roots</span>
             </div>
-            {scan.repositories.length > 0 ? (
+            {visibleRepos.length > 0 ? (
               <div className="ds-repo-chips">
-                {scan.repositories.slice(0, compact ? 10 : 18).map((r) => {
+                {visibleRepos.map((r) => {
                   const checked = r.alreadyFolded || selectedRepos.has(r.path);
                   return (
                     <button

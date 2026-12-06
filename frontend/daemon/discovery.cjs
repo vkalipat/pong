@@ -408,8 +408,9 @@ function isUnsafeIcloudPath(targetPath, homeDir = os.homedir()) {
   return false;
 }
 
-function readGitBranchQuick(dirPath) {
+function readGitBranchQuick(dirPath, homeDir = os.homedir()) {
   try {
+    if (isUnsafeIcloudPath(dirPath, homeDir)) return null;
     const gitEntry = path.join(dirPath, '.git');
     if (!fs.existsSync(gitEntry)) return null;
     const st = fs.statSync(gitEntry);
@@ -419,6 +420,7 @@ function readGitBranchQuick(dirPath) {
       const match = /^gitdir:\s*(.+)$/i.exec(content);
       if (match) gitDir = path.resolve(dirPath, match[1].trim());
     }
+    if (isUnsafeIcloudPath(gitDir, homeDir)) return null;
     const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
     const refMatch = /^ref:\s*refs\/heads\/(.+)$/.exec(head);
     return refMatch ? refMatch[1] : head.slice(0, 8);

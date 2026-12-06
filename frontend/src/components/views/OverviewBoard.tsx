@@ -435,7 +435,11 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent, onOpenDevice
       return;
     }
     const provider = vm.state.profile.defaultProvider;
-    const perm = provider === 'agy' && preset.permissionMode === 'ask' ? 'acceptEdits' : preset.permissionMode;
+    // Never silently loosen "ask" to "acceptEdits" when Antigravity cannot honor interactive ask mode
+    if (provider === 'agy' && preset.permissionMode === 'ask') {
+      onOpenLaunchAgent(quickLaunchTarget.path, 'new');
+      return;
+    }
     try {
       const created = await controller.createSession({
         cwd: quickLaunchTarget.path,
@@ -444,7 +448,7 @@ export function OverviewBoard({ onOpenAgentChat, onOpenLaunchAgent, onOpenDevice
         provider,
         model: vm.state.profile.defaultModel,
         thinkingEffort: preset.effort,
-        permissionMode: perm,
+        permissionMode: preset.permissionMode,
       });
       if (created) {
         onOpenAgentChat(created.id);

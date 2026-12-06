@@ -335,7 +335,11 @@ async function inspectOneRepo(candidate, nowMs, { signal, homeDir = os.homedir()
   const sinceIso = new Date(monthSpec.prevStartMs).toISOString();
   const canRunStatus = Boolean(candidate.trusted) && !layout.hasCleanFilter;
 
-  const logRefs = ['HEAD', ...(candidate.extraRefs || [])];
+  // Use --glob=refs/heads/<branch> for extra worktree tips so deleted branches never fail git log
+  const safeExtraGlobs = (candidate.extraRefs || [])
+    .filter((r) => typeof r === 'string' && r.trim() && !r.startsWith('-') && !/[*?[\]\r\n\0]/.test(r))
+    .map((r) => `--glob=refs/heads/${r.trim()}`);
+  const logRefs = ['HEAD', ...safeExtraGlobs];
   const baseLogFlags = ['--no-show-signature', '--no-ext-diff', '--no-textconv', '--no-mailmap'];
 
   const [statusRes, metaRes, numstatRes, lang] = await Promise.all([

@@ -6,7 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
-const { LocalAnalyticsService } = require('./analytics.cjs');
+const { LocalAnalyticsService, isUnsafeOrAncestorOfIcloud } = require('./analytics.cjs');
 const { scanDeviceActivity } = require('./deviceScan.cjs');
 const {
   discoverLocalMcpServers,
@@ -541,7 +541,10 @@ async function startPongDaemon(options = {}) {
           store.state.sessions.filter((s) => s.cliSessionId).map((s) => `${s.provider}:${s.cliSessionId}`),
         );
         const existingCwdProvKeys = new Set(
-          store.state.sessions.map((s) => `${s.provider}:${pathKey(canonicalPath(s.repoRoot || s.cwd))}`),
+          store.state.sessions.map((s) => `${s.provider}:${pathKey(canonicalPath(s.cwd))}`),
+        );
+        const existingExternalPids = new Set(
+          store.state.sessions.map((s) => s.externalPid).filter((p) => typeof p === 'number'),
         );
 
         let foldedRepos = 0;
@@ -549,15 +552,19 @@ async function startPongDaemon(options = {}) {
         let foldedSessions = 0;
         let skippedSessions = 0;
         let firstSessionId = null;
+        const touchedProjectPaths = new Set();
 
         const ensureProject = (dirPath) => {
           const real = canonicalPath(dirPath);
-          if (isUnsafeIcloudPath(real, homeDir)) return null;
+          if (isUnsafeOrAncestorOfIcloud(real, homeDir)) return null;
           if (!fs.existsSync(real) || !fs.statSync(real).isDirectory()) return null;
           const k = pathKey(real);
           const found = store.state.projects.find((p) => pathKey(canonicalPath(p.path)) === k);
-          if (found) return { project: found, added: false };
-          const branch = readGitBranchQuick(real) || undefined;
+          if (found) {
+            touchedProjectPaths.add(found.path);
+            return { project: found, added: false };
+          }
+          const branch = readGitBranchQuick(real, homeDir) || undefined;
           const proj = {
             id: makeProjectId(real),
             name: path.basename(real) || real,
@@ -568,6 +575,7 @@ async function startPongDaemon(options = {}) {
           };
           store.state.projects.push(proj);
           existingProjKeys.add(k);
+          touchedProjectPaths.add(proj.path);
           return { project: proj, added: true };
         };
 
@@ -599,7 +607,7 @@ async function startPongDaemon(options = {}) {
           const rawCwd = typeof item.cwd === 'string' ? item.cwd.trim() : '';
           if (!rawCwd) continue;
           const realCwd = canonicalPath(rawCwd);
-          if (isUnsafeIcloudPath(realCwd, homeDir)) continue;
+          if (isUnsafeOrAncestorOfIcloud(realCwd, homeDir)) continue;
           if (!fs.existsSync(realCwd) || !fs.statSync(realCwd).isDirectory()) continue;
 
           let cliSessionId;
@@ -609,12 +617,21 @@ async function startPongDaemon(options = {}) {
             continue;
           }
 
+          const externalPid =
+            typeof item.livePid === 'number' && Number.isInteger(item.livePid) && item.livePid > 1
+              ? item.livePid
+              : undefined;
+
           const cwdKey = pathKey(realCwd);
           if (cliSessionId && existingCliKeys.has(`${provider}:${cliSessionId}`)) {
             skippedSessions += 1;
             continue;
           }
-          if (!cliSessionId && existingCwdProvKeys.has(`${provider}:${cwdKey}`)) {
+          if (!cliSessionId && externalPid && existingExternalPids.has(externalPid)) {
+            skippedSessions += 1;
+            continue;
+          }
+          if (!cliSessionId && !externalPid && existingCwdProvKeys.has(`${provider}:${cwdKey}`)) {
             skippedSessions += 1;
             continue;
           }
@@ -630,14 +647,16 @@ async function startPongDaemon(options = {}) {
             provInfo?.models?.[0]?.id ||
             store.state.profile.defaultModel;
           const contextMax = provInfo?.models?.find((m) => m.id === model)?.contextWindow || 1_000_000;
+          // Never silently loosen "ask" to "acceptEdits" for agy; fold read-only as "plan" instead
           const permMode =
             provider === 'agy' && store.state.profile.defaultPermissionMode === 'ask'
-              ? 'acceptEdits'
+              ? 'plan'
               : (store.state.profile.defaultPermissionMode || 'acceptEdits');
-          const branch = readGitBranchQuick(realCwd) || projRes.project.branch || undefined;
+          const branch = readGitBranchQuick(realCwd, homeDir) || projRes.project.branch || undefined;
           const now = new Date().toISOString();
           const title = (typeof item.title === 'string' && item.title.trim()) || projRes.project.name;
-          const preview = typeof item.preview === 'string' ? item.preview.trim() : '';
+          const rawPreview = typeof item.preview === 'string' ? item.preview.trim() : '';
+          const preview = rawPreview ? redactCommandString(rawPreview) : '';
 
           const session = {
             id: `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -647,6 +666,7 @@ async function startPongDaemon(options = {}) {
             displayTitle: title,
             provider,
             cliSessionId,
+            ...(externalPid ? { externalPid } : {}),
             model,
             thinkingEffort: 'medium',
             permissionMode: permMode,
@@ -673,6 +693,7 @@ async function startPongDaemon(options = {}) {
 
           store.state.sessions.unshift(session);
           if (cliSessionId) existingCliKeys.add(`${provider}:${cliSessionId}`);
+          if (externalPid) existingExternalPids.add(externalPid);
           existingCwdProvKeys.add(`${provider}:${cwdKey}`);
           foldedSessions += 1;
           if (!firstSessionId) firstSessionId = session.id;
@@ -695,7 +716,14 @@ async function startPongDaemon(options = {}) {
         return sendJson(
           res,
           200,
-          { foldedRepos, foldedSessions, skippedRepos, skippedSessions, firstSessionId },
+          {
+            foldedRepos,
+            foldedSessions,
+            skippedRepos,
+            skippedSessions,
+            firstSessionId,
+            foldedProjectPaths: [...touchedProjectPaths],
+          },
           origin,
         );
       }
@@ -1004,6 +1032,27 @@ async function startPongDaemon(options = {}) {
           if (!text) return sendJson(res, 400, { error: 'Prompt text is required.' }, origin);
           if (agents.isRunning(session.id)) {
             return sendJson(res, 409, { error: 'Session is already running a turn.' }, origin);
+          }
+          // Guard against two processes simultaneously mutating the same live external CLI thread
+          if (typeof session.externalPid === 'number' && session.cliSessionId) {
+            let stillAlive = false;
+            try {
+              process.kill(session.externalPid, 0);
+              stillAlive = true;
+            } catch (sigErr) {
+              stillAlive = sigErr?.code === 'EPERM';
+            }
+            if (stillAlive) {
+              return sendJson(
+                res,
+                409,
+                {
+                  error: `External ${session.provider} process (PID ${session.externalPid}) is still running this thread. Exit it first or launch a fresh agent in ${session.projectName}.`,
+                },
+                origin,
+              );
+            }
+            delete session.externalPid;
           }
           const userMsg = {
             id: `msg-u-${Date.now().toString(36)}`,

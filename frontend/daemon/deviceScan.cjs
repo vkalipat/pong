@@ -108,7 +108,12 @@ function parsePsAgentProcesses(psOutput, excludePids = new Set()) {
     seenPids.add(pid);
     results.push({ pid, ppid, provider });
   }
-  return results;
+  // Collapse wrapper parent processes whose child is already detected for the same provider (e.g. node wrapper -> native codex)
+  const childProviderByParent = new Map();
+  for (const r of results) {
+    childProviderByParent.set(r.ppid, r.provider);
+  }
+  return results.filter((r) => childProviderByParent.get(r.pid) !== r.provider);
 }
 
 /** Parses `lsof -a -d cwd -Fn -p <pids>` into Map<pid, cwd>. */
@@ -182,14 +187,17 @@ async function scanDeviceActivity({
   ownPort = 0,
   homeDir = os.homedir(),
   skipProcessScan = false,
+  mockScan,
 } = {}) {
   const excludePids = new Set([process.pid, ...ownPids]);
-  const [psOut, listenOut] = skipProcessScan
-    ? ['', '']
-    : await Promise.all([
-        execTextAsync('ps', ['-eo', 'pid=,ppid=,args='], 2000),
-        execTextAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], 2500),
-      ]);
+  const [psOut, listenOut] = mockScan
+    ? [mockScan.psOut || '', mockScan.listenOut || '']
+    : skipProcessScan
+      ? ['', '']
+      : await Promise.all([
+          execTextAsync('ps', ['-eo', 'pid=,ppid=,args='], 2000),
+          execTextAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpcn'], 2500),
+        ]);
 
   const rawAgents = parsePsAgentProcesses(psOut, excludePids);
   const rawServers = parseListeningServers(listenOut, excludePids, ownPort);
@@ -198,15 +206,20 @@ async function scanDeviceActivity({
     ...new Set([...rawAgents.map((a) => a.pid), ...rawServers.map((s) => s.pid)]),
   ].slice(0, 60);
 
-  const cwdOut =
-    pidsToResolve.length > 0
+  const cwdOut = mockScan
+    ? mockScan.cwdOut || ''
+    : pidsToResolve.length > 0
       ? await execTextAsync('lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pidsToResolve.join(',')], 2500)
       : '';
   const cwdByPid = parseLsofCwds(cwdOut);
 
-  const recentCli = skipProcessScan ? [] : discoverResumableCliSessions(35, homeDir);
+  const recentCli = mockScan
+    ? mockScan.recentCli || []
+    : skipProcessScan
+      ? []
+      : discoverResumableCliSessions(35, homeDir);
 
-  // Track what is already folded into Pong state
+  // Track what is already folded into Pong state using canonical cwd (matches POST /api/device/fold)
   const existingProjectKeys = new Set(
     (state?.projects || []).map((p) => normalizePathKey(canonicalRealpathSync(p.path))),
   );
@@ -216,7 +229,10 @@ async function scanDeviceActivity({
       .map((s) => `${s.provider}:${s.cliSessionId}`),
   );
   const existingCwdProviderKeys = new Set(
-    (state?.sessions || []).map((s) => `${s.provider}:${normalizePathKey(canonicalRealpathSync(s.repoRoot || s.cwd))}`),
+    (state?.sessions || []).map((s) => `${s.provider}:${normalizePathKey(canonicalRealpathSync(s.cwd))}`),
+  );
+  const existingExternalPids = new Set(
+    (state?.sessions || []).map((s) => s.externalPid).filter((p) => typeof p === 'number'),
   );
 
   // Helper to resolve canonical repo metadata safely (skipping iCloud and home ancestors)
@@ -229,12 +245,9 @@ async function scanDeviceActivity({
     return layout;
   };
 
-  // Match live running agents to CWDs, repos, and most recent CLI thread
-  const runningAgents = [];
-  const livePidBySessionKey = new Map();
-  const liveAgentCountByRepo = new Map();
-  const livePortsByRepo = new Map();
-
+  // Pre-resolve live agents so we know when multiple live processes share the same (provider, repo)
+  const resolvedLive = [];
+  const liveGroupCounts = new Map();
   for (const proc of rawAgents) {
     const rawCwd = cwdByPid.get(proc.pid);
     if (!rawCwd || isUnsafeOrAncestorOfIcloud(rawCwd, homeDir) || !fs.existsSync(rawCwd)) continue;
@@ -243,23 +256,43 @@ async function scanDeviceActivity({
     const layout = await getLayout(realCwd);
     const repoRoot = layout?.repoRoot;
     const repoKey = repoRoot ? normalizePathKey(repoRoot) : cwdKey;
-    const projectName = path.basename(repoRoot || realCwd) || realCwd;
-    const branch = repoRoot ? readGitBranchQuick(repoRoot) || undefined : undefined;
+    const groupKey = `${proc.provider}:${repoKey}`;
+    liveGroupCounts.set(groupKey, (liveGroupCounts.get(groupKey) || 0) + 1);
+    resolvedLive.push({ proc, realCwd, cwdKey, repoRoot, repoKey, groupKey });
+  }
 
-    // Pair with newest resumable session from the same provider and directory (if any)
-    const matched = recentCli.find(
-      (s) =>
-        s.provider === proc.provider &&
-        (normalizePathKey(canonicalRealpathSync(s.cwd)) === cwdKey ||
-          (repoRoot && normalizePathKey(canonicalRealpathSync(s.cwd)) === repoKey)),
-    );
-    if (matched) {
-      livePidBySessionKey.set(`${matched.provider}:${matched.cliSessionId}`, proc.pid);
+  // Match live running agents unambiguously: only bind a cliSessionId when one live process owns that group
+  const runningAgents = [];
+  const claimedCliKeys = new Set();
+  const livePidBySessionKey = new Map();
+  const liveAgentCountByRepo = new Map();
+  const livePortsByRepo = new Map();
+
+  for (const item of resolvedLive) {
+    const { proc, realCwd, cwdKey, repoRoot, repoKey, groupKey } = item;
+    const projectName = path.basename(repoRoot || realCwd) || realCwd;
+    const branch = repoRoot ? readGitBranchQuick(repoRoot, homeDir) || undefined : undefined;
+
+    let matched = null;
+    if ((liveGroupCounts.get(groupKey) || 0) === 1) {
+      matched =
+        recentCli.find((s) => {
+          const cliKey = `${s.provider}:${s.cliSessionId}`;
+          if (s.provider !== proc.provider || claimedCliKeys.has(cliKey)) return false;
+          const sKey = normalizePathKey(canonicalRealpathSync(s.cwd));
+          return sKey === cwdKey || (repoRoot && sKey === repoKey);
+        }) || null;
+      if (matched) {
+        const cliKey = `${matched.provider}:${matched.cliSessionId}`;
+        claimedCliKeys.add(cliKey);
+        livePidBySessionKey.set(cliKey, proc.pid);
+      }
     }
 
     const alreadyFolded = matched
       ? existingCliKeys.has(`${matched.provider}:${matched.cliSessionId}`)
-      : existingCwdProviderKeys.has(`${proc.provider}:${repoKey}`);
+      : existingExternalPids.has(proc.pid) ||
+        ((liveGroupCounts.get(groupKey) || 0) === 1 && existingCwdProviderKeys.has(`${proc.provider}:${cwdKey}`));
 
     liveAgentCountByRepo.set(repoKey, (liveAgentCountByRepo.get(repoKey) || 0) + 1);
 
@@ -310,7 +343,7 @@ async function scanDeviceActivity({
   // Enrich recent resumable CLI sessions with repo metadata, live status, and folded flag
   const recentSessions = [];
   for (const cli of recentCli) {
-    if (!cli.cwd || isUnsafeIcloudPath(cli.cwd, homeDir) || !fs.existsSync(cli.cwd)) continue;
+    if (!cli.cwd || isUnsafeOrAncestorOfIcloud(cli.cwd, homeDir) || !fs.existsSync(cli.cwd)) continue;
     const realCwd = canonicalRealpathSync(cli.cwd);
     const layout = await getLayout(realCwd);
     const repoRoot = layout?.repoRoot;
@@ -321,7 +354,7 @@ async function scanDeviceActivity({
       cwd: realCwd,
       repoRoot,
       projectName: path.basename(repoRoot || realCwd) || cli.projectName,
-      branch: repoRoot ? readGitBranchQuick(repoRoot) || undefined : undefined,
+      branch: repoRoot ? readGitBranchQuick(repoRoot, homeDir) || undefined : undefined,
       title: cli.title,
       preview: cli.preview,
       updatedAt: cli.updatedAt,
@@ -339,7 +372,7 @@ async function scanDeviceActivity({
     const k = normalizePathKey(real);
     const existing = repoMap.get(k);
     if (existing) return;
-    const branch = readGitBranchQuick(real) || undefined;
+    const branch = readGitBranchQuick(real, homeDir) || undefined;
     repoMap.set(k, {
       path: real,
       name: path.basename(real) || real,

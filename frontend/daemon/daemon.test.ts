@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { classifyToolAction } = require('./riskClassifier.cjs');
-const { isUnsafeIcloudPath, parseCodexTomlMcps, redactCommandString, sanitizeEndpoint } = require('./discovery.cjs');
+const { isUnsafeIcloudPath, parseCodexTomlMcps, readGitBranchQuick, redactCommandString, sanitizeEndpoint } = require('./discovery.cjs');
 const { createGitWorktree, getGitDiff, listWorkspaceFiles, parseUnifiedDiff, removeGitWorktree } = require('./workspaceOps.cjs');
 const { makeProjectId, PongStateStore, verifyAuditTrail } = require('./stateStore.cjs');
 const { AgentProcessManager } = require('./agentAdapters.cjs');
@@ -24,6 +24,7 @@ const {
   parseListeningServers,
   parseLsofCwds,
   parsePsAgentProcesses,
+  scanDeviceActivity,
 } = require('./deviceScan.cjs');
 const { startPongDaemon } = require('./server.cjs');
 
@@ -449,6 +450,8 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
     expect(await resolveGitLayout(extGitdirRepo, fakeHome)).toBeNull();
     expect(await resolveGitLayout(fakeHome, fakeHome)).toBeNull();
     expect(await resolveGitLayout(nonGitDir, fakeHome)).toBeNull();
+    expect(readGitBranchQuick(extGitdirRepo, fakeHome)).toBeNull();
+    expect(readGitBranchQuick(docsRepo, fakeHome)).toBeNull();
 
     const svc = new LocalAnalyticsService({ homeDir: fakeHome });
     const direct = await svc.compute({
@@ -462,6 +465,8 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
         sessions: [
           { id: 's1', cwd: subDir, projectName: 'demo-repo', provider: 'claude' },
           { id: 's2', cwd: wtDir, worktreePath: wtDir, branch: 'feat-wt', projectName: 'demo-repo', provider: 'codex' },
+          // A deleted worktree branch must never blank the repo's commit history
+          { id: 's2b', cwd: wtDir, worktreePath: wtDir, branch: 'deleted-branch-xyz', projectName: 'demo-repo', provider: 'codex' },
           { id: 's3', cwd: nonGitDir, projectName: 'plain-folder', provider: 'claude' },
         ],
         auditTrail: [],
@@ -478,7 +483,7 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
       commitsWeek: 2,
       dirtyCount: 1,
       language: 'TypeScript',
-      activeAgents: 2,
+      activeAgents: 3,
     });
     expect(direct.repos[0]?.recentCommits?.length).toBe(2);
     expect(direct.ranges.week.commitsTotal).toBe(2);
@@ -521,7 +526,9 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
       ).json();
       expect(afterDel.repos).toHaveLength(0);
 
-      // Device fold: folds repo + session cleanly, blocks iCloud, and deduplicates on repeat fold
+      // Device fold: folds repo + session cleanly, blocks iCloud, folds agy+ask as plan, returns foldedProjectPaths,
+      // guards live externalPid with 409, and deduplicates on repeat fold
+      daemon.store.state.profile.defaultPermissionMode = 'ask';
       const fold1 = await (
         await fetch(`${daemon.url}/api/device/fold`, {
           method: 'POST',
@@ -529,13 +536,26 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
           body: JSON.stringify({
             repoPaths: [repoDir, docsRepo],
             sessions: [
-              { provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', title: 'Live Thread' },
+              { provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', livePid: process.pid, title: 'Live Thread' },
+              { provider: 'agy', cwd: subDir, repoRoot: repoDir, livePid: 77771, title: 'Subfolder Agy' },
               { provider: 'codex', cwd: docsRepo, cliSessionId: 'cli-bad-icloud', title: 'Blocked' },
             ],
           }),
         })
       ).json();
-      expect(fold1).toMatchObject({ foldedRepos: 1, foldedSessions: 1 });
+      expect(fold1).toMatchObject({ foldedRepos: 1, foldedSessions: 2 });
+      expect(fold1.foldedProjectPaths).toHaveLength(1);
+
+      const agySess = daemon.store.state.sessions.find((s: { provider: string }) => s.provider === 'agy');
+      expect(agySess?.permissionMode).toBe('plan');
+
+      const liveSess = daemon.store.state.sessions.find((s: { cliSessionId?: string }) => s.cliSessionId === 'cli-abc-123');
+      const livePromptRes = await fetch(`${daemon.url}/api/sessions/${liveSess.id}/prompt`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
+        body: JSON.stringify({ text: 'should be blocked while live pid exists' }),
+      });
+      expect(livePromptRes.status).toBe(409);
 
       const fold2 = await (
         await fetch(`${daemon.url}/api/device/fold`, {
@@ -543,11 +563,42 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
           headers: { 'content-type': 'application/json', 'x-pong-token': daemon.token },
           body: JSON.stringify({
             repoPaths: [repoDir],
-            sessions: [{ provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', title: 'Live Thread' }],
+            sessions: [
+              { provider: 'claude', cwd: repoDir, cliSessionId: 'cli-abc-123', title: 'Live Thread' },
+              { provider: 'agy', cwd: subDir, repoRoot: repoDir, livePid: 77771, title: 'Subfolder Agy' },
+            ],
           }),
         })
       ).json();
-      expect(fold2).toMatchObject({ foldedRepos: 0, foldedSessions: 0, skippedRepos: 1, skippedSessions: 1 });
+      expect(fold2).toMatchObject({ foldedRepos: 0, foldedSessions: 0, skippedRepos: 1, skippedSessions: 2 });
+
+      // Live scan matches subfolder folded agent cleanly and keeps 2 same-folder agents separate
+      const scanRes = await scanDeviceActivity({
+        state: daemon.store.state,
+        discovery: { discoveredProjects: [], providers: [], discoveredMcpServers: [] },
+        homeDir: fakeHome,
+        mockScan: {
+          psOut: [
+            `  77771   1 /usr/local/bin/agy acp`,
+            `  77772   1 /usr/local/bin/agy acp`,
+            `  88800   1 node /usr/local/bin/codex`,
+            `  88801 88800 /opt/homebrew/bin/codex app-server`,
+          ].join('\n'),
+          cwdOut: [
+            `p77771\nn${subDir}`,
+            `p77772\nn${subDir}`,
+            `p88801\nn${repoDir}`,
+          ].join('\n'),
+          recentCli: [
+            { provider: 'codex', cliSessionId: 'cdx-1', cwd: repoDir, projectName: 'demo-repo', title: 'Codex T1', preview: 'hi', updatedAt: new Date().toISOString() },
+          ],
+        },
+      });
+      // Wrapper PID 88800 collapsed into child 88801; both agy PIDs kept distinct; 77771 marked alreadyFolded
+      expect(scanRes.runningAgents.map((a: { pid: number }) => a.pid).sort()).toEqual([77771, 77772, 88801]);
+      expect(scanRes.runningAgents.find((a: { pid: number }) => a.pid === 77771)?.alreadyFolded).toBe(true);
+      expect(scanRes.runningAgents.find((a: { pid: number }) => a.pid === 77772)?.alreadyFolded).toBe(false);
+      expect(scanRes.runningAgents.find((a: { pid: number }) => a.pid === 88801)?.cliSessionId).toBe('cdx-1');
     } finally {
       await daemon.close();
     }
@@ -564,8 +615,8 @@ describe('LocalAnalyticsService, /api/analytics, and Device Scan/Fold', () => {
       '  207   202 /usr/local/bin/claude --child-of-excluded',
     ].join('\n');
     const procs = parsePsAgentProcesses(psSample, new Set([999]));
+    // Wrapper parent 202 (claude) is collapsed into its same-provider child 207
     expect(procs).toEqual([
-      { pid: 202, ppid: 99, provider: 'claude' },
       { pid: 203, ppid: 99, provider: 'codex' },
       { pid: 205, ppid: 99, provider: 'agy' },
       { pid: 206, ppid: 99, provider: 'claude' },

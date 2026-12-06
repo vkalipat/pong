@@ -144,6 +144,7 @@ export interface AgentSession {
   readonly displayTitle?: string;
   readonly provider: ProviderId;
   readonly cliSessionId?: string;
+  readonly externalPid?: number;
   readonly model: string;
   readonly thinkingEffort: ThinkingEffort;
   readonly permissionMode: PermissionMode;
@@ -434,6 +435,7 @@ export interface DeviceFoldSessionInput {
   readonly cwd: string;
   readonly repoRoot?: string;
   readonly cliSessionId?: string;
+  readonly livePid?: number;
   readonly title?: string;
   readonly preview?: string;
 }
@@ -449,4 +451,5 @@ export interface DeviceFoldResult {
   readonly skippedRepos: number;
   readonly skippedSessions: number;
   readonly firstSessionId: string | null;
+  readonly foldedProjectPaths?: readonly string[];
 }
