@@ -1,0 +1,293 @@
+// Core domain types for Pong — a personal local multi-agent desktop workspace.
+
+export type ProviderId = 'claude' | 'codex' | 'agy';
+
+export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
+
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max';
+
+export type AgentStatus = 'ready' | 'running' | 'needs-approval' | 'idle' | 'error';
+
+export type LocalVoiceModelId =
+  | 'Workmind/moonshine-streaming-small-ONNX'
+  | 'onnx-community/moonshine-base-ONNX'
+  | 'onnx-community/moonshine-tiny-ONNX'
+  | 'onnx-community/whisper-tiny.en'
+  | 'onnx-community/whisper-base.en';
+
+export interface LocalVoiceModelSpec {
+  readonly id: LocalVoiceModelId;
+  readonly label: string;
+  readonly family: 'moonshine' | 'whisper';
+  readonly approxSizeMb: number;
+  readonly sampleRate: 16000;
+  readonly localBasePath: string;
+  readonly description: string;
+  readonly license: string;
+}
+
+export type VoiceModelInstallStatus =
+  | 'not-installed'
+  | 'downloading'
+  | 'loading'
+  | 'ready'
+  | 'error';
+
+export type ComposerVoiceStatus =
+  | 'idle'
+  | 'listening'
+  | 'transcribing'
+  | 'thinking'
+  | 'error';
+
+export interface VoiceVisualizerFrame {
+  readonly bars: readonly number[];
+  readonly energy: number;
+  readonly peak: number;
+  readonly sparks: readonly { readonly col: number; readonly intensity: number }[];
+  readonly mode: 'idle' | 'listening' | 'thinking';
+  readonly timestamp: number;
+}
+
+export interface HalftoneBackground {
+  readonly index: number;
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly landmark: string;
+  readonly description: string;
+  readonly src: string;
+  readonly sourceDownloadUrl: string;
+  readonly skyHex: string;
+  readonly horizonHex: string;
+  readonly accentHex: string;
+  readonly isDarkSky: boolean;
+}
+
+export interface ModelInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly contextWindow: number;
+}
+
+export interface ProviderInfo {
+  readonly id: ProviderId;
+  readonly label: string;
+  readonly available: boolean;
+  readonly binaryPath?: string;
+  readonly version?: string;
+  readonly supportsInteractiveApprovals: boolean;
+  readonly models: readonly ModelInfo[];
+}
+
+export interface ProjectInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly branch?: string;
+  readonly isGitRepo: boolean;
+  readonly addedAt?: string;
+  readonly source?: string;
+}
+
+export interface McpServerInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly source: string;
+  readonly transport: 'stdio' | 'http';
+  readonly endpointOrCommand: string;
+  readonly enabled: boolean;
+  readonly commandAvailable?: boolean;
+}
+
+export interface ResumableCliSession {
+  readonly provider: ProviderId;
+  readonly cliSessionId: string;
+  readonly cwd: string;
+  readonly projectName: string;
+  readonly title: string;
+  readonly preview: string;
+  readonly updatedAt: string;
+}
+
+export interface SessionMessage {
+  readonly id: string;
+  readonly role: 'user' | 'assistant' | 'system';
+  readonly author: string;
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly timestamp: string;
+}
+
+export interface ToolEventRecord {
+  readonly id: string;
+  readonly toolName: string;
+  readonly summary: string;
+  readonly status: 'running' | 'done' | 'error';
+  readonly startedAt: string;
+  readonly durationMs?: number;
+}
+
+export interface TokenUsage {
+  readonly input: number;
+  readonly cached: number;
+  readonly output: number;
+  readonly reasoning: number;
+  readonly contextMax: number;
+}
+
+export interface AgentSession {
+  readonly id: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly name: string;
+  readonly displayTitle?: string;
+  readonly provider: ProviderId;
+  readonly cliSessionId?: string;
+  readonly model: string;
+  readonly thinkingEffort: ThinkingEffort;
+  readonly permissionMode: PermissionMode;
+  readonly cwd: string;
+  readonly worktreePath?: string;
+  readonly repoRoot?: string;
+  readonly branch?: string;
+  readonly backgroundIndex: number;
+  readonly status: AgentStatus;
+  readonly messages: readonly SessionMessage[];
+  readonly toolEvents: readonly ToolEventRecord[];
+  readonly tokenUsage: TokenUsage;
+  readonly costUsd?: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RiskFlag {
+  readonly kind: string;
+  readonly label: string;
+}
+
+export interface ApprovalCard {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly provider: ProviderId;
+  readonly toolName: string;
+  readonly summary: string;
+  readonly command?: string;
+  readonly paths?: readonly string[];
+  readonly inputPreview?: string;
+  readonly risks: readonly RiskFlag[];
+  readonly actionSha256: string;
+  readonly cwd: string;
+  readonly createdAt: string;
+  readonly status: 'pending' | 'approved' | 'denied';
+  readonly resolvedAt?: string;
+  readonly responseNote?: string;
+}
+
+export interface AuditEntry {
+  readonly id: string;
+  readonly seq: number;
+  readonly timestamp: string;
+  readonly sessionId: string;
+  readonly provider: ProviderId;
+  readonly tool: string;
+  readonly decision: string;
+  readonly summary: string;
+  readonly cwd: string;
+  readonly actionSha256?: string;
+  readonly note?: string;
+  readonly prevHash: string;
+  readonly entryHash: string;
+}
+
+export interface AuditVerification {
+  readonly valid: boolean;
+  readonly checkedCount: number;
+  readonly brokenAtSeq?: number;
+  readonly reason?: string;
+}
+
+export interface GitDiffLine {
+  readonly type: 'add' | 'del' | 'ctx';
+  readonly ln: number;
+  readonly text: string;
+}
+
+export interface GitDiffFile {
+  readonly path: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly lines: readonly GitDiffLine[];
+}
+
+export interface GitDiffResult {
+  readonly isGitRepo: boolean;
+  readonly branch: string | null;
+  readonly dirtyCount: number;
+  readonly files: readonly GitDiffFile[];
+}
+
+export interface WorkspaceFileEntry {
+  readonly path: string;
+  readonly absPath: string;
+  readonly size: number;
+}
+
+export interface ComposerAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly path?: string;
+  readonly sizeLabel: string;
+}
+
+export interface ComposerState {
+  readonly draft: string;
+  readonly attachments: readonly ComposerAttachment[];
+  readonly voiceStatus: ComposerVoiceStatus;
+  readonly liveTranscript: string;
+  readonly voiceModelId: LocalVoiceModelId;
+  readonly voiceModelStatus: VoiceModelInstallStatus;
+  readonly voiceModelProgress: number;
+  readonly voiceError?: string;
+}
+
+export interface PongProfile {
+  readonly userName: string;
+  readonly userEmail: string;
+  readonly onboardingCompleted: boolean;
+  readonly defaultProvider: ProviderId;
+  readonly defaultModel: string;
+  readonly defaultPermissionMode: PermissionMode;
+  readonly providerPaths: Partial<Record<ProviderId, string>>;
+}
+
+export interface PongState {
+  readonly version: number;
+  readonly profile: PongProfile;
+  readonly projects: readonly ProjectInfo[];
+  readonly sessions: readonly AgentSession[];
+  readonly approvals: readonly ApprovalCard[];
+  readonly auditTrail: readonly AuditEntry[];
+  readonly customMcpServers: readonly McpServerInfo[];
+  readonly disabledMcpIds: readonly string[];
+}
+
+export interface PongDiscovery {
+  readonly providers: readonly ProviderInfo[];
+  readonly discoveredProjects: readonly ProjectInfo[];
+  readonly discoveredMcpServers: readonly McpServerInfo[];
+  readonly resumableSessions: readonly ResumableCliSession[];
+  readonly hasNativePty: boolean;
+  readonly homeDir: string;
+}
+
+export interface McpProbeResult {
+  readonly status: 'ok' | 'warn' | 'err';
+  readonly label: string;
+  readonly detail: string;
+}
+
+export interface ThroughputPoint {
+  readonly value: number;
+  readonly marker?: 'hold' | 'blocked';
+}

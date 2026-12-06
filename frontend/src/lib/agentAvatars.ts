@@ -1,93 +1,71 @@
-import type { BotAvatarGlasses, BotAvatarState, BotAvatarType } from 'bot-avatars';
-import type { OrbState } from 'thinking-orbs';
-import type { AgentSession, HalftoneBackground } from '../types/cockpit';
-import { getEffortProfile, getModelProfile, type ActiveAgentRun } from './runtimeEngine';
+// Maps each real local agent session to a BotAvatar personality and adaptive ThinkingOrb state.
+import type { BotAvatarProps } from 'bot-avatars';
+import type { ThinkingOrbProps } from 'thinking-orbs';
+import type { AgentSession, ComposerVoiceStatus, HalftoneBackground } from '../types/pong';
+import type { ActiveRunMeta } from './pongController';
 
-const AVATAR_TYPES: readonly BotAvatarType[] = [
-  'clover',
-  'drop',
-  'cat',
-  'droid',
-  'flower',
-  'star',
-  'cloud',
-  'hexagon',
-  'alien',
-  'ghost',
-  'pebble',
-  'circle',
-  'mech',
-  'pill',
-  'triangle',
-  'square',
-  'blob',
-  'puddle',
-];
+export type BotType = NonNullable<BotAvatarProps['type']>;
+export type BotState = NonNullable<BotAvatarProps['state']>;
+export type BotGlasses = NonNullable<BotAvatarProps['glasses']>;
+export type OrbState = NonNullable<ThinkingOrbProps['state']>;
 
-/** Stable bot-avatars shape for a session based on its scene index. */
-export function avatarTypeForSession(session: Pick<AgentSession, 'id' | 'backgroundIndex'>): BotAvatarType {
-  const idx = Math.max(0, (session.backgroundIndex - 1) % AVATAR_TYPES.length);
-  return AVATAR_TYPES[idx] ?? 'clover';
+const BOT_TYPES: readonly BotType[] = ['ghost', 'blob', 'droid', 'mech', 'star', 'hexagon', 'cat', 'cloud', 'alien', 'clover'];
+
+export function avatarTypeForSession(session: Pick<AgentSession, 'id' | 'backgroundIndex'>): BotType {
+  return BOT_TYPES[Math.abs(session.backgroundIndex) % BOT_TYPES.length] ?? 'ghost';
 }
 
-export function avatarStateForSession(status: AgentSession['status']): BotAvatarState {
-  if (status === 'running' || status === 'waiting-human' || status === 'waiting-step-up') return 'working';
-  if (status === 'done') return 'sleeping';
-  return 'default';
+export function sessionDisplayTitle(
+  session: Pick<AgentSession, 'displayTitle' | 'name'>,
+  bg?: Pick<HalftoneBackground, 'title'>,
+): string {
+  const custom = session.displayTitle?.trim() || session.name?.trim();
+  return custom || bg?.title || 'Agent';
 }
 
-export interface AdaptiveAvatarProps {
-  readonly type: BotAvatarType;
-  readonly state: BotAvatarState;
+export interface SessionAvatarProps {
+  readonly type: BotType;
+  readonly state: BotState;
   readonly speed: number;
   readonly whirl: number;
-  readonly glasses: BotAvatarGlasses;
+  readonly glasses: BotGlasses;
   readonly headphones: boolean;
 }
 
-/** Derives live BotAvatar motion, accessories, and speed from real session model, effort, tools, and run state. */
 export function avatarPropsForSession(
   session: AgentSession,
-  activeRun?: ActiveAgentRun,
-  voiceStatus?: string,
-): AdaptiveAvatarProps {
-  const modelProf = getModelProfile(session.model);
-  const isRunning = Boolean(activeRun) || session.status === 'running';
-  const isListening = voiceStatus === 'listening';
-  const state: BotAvatarState = isRunning || isListening
-    ? 'working'
-    : session.status === 'done'
-      ? 'sleeping'
-      : session.status === 'waiting-step-up' || session.status === 'waiting-human'
-        ? 'working'
-        : session.thinkingEffort === 'off' && session.status === 'idle'
-          ? 'sleeping'
-          : 'default';
+  activeRun: ActiveRunMeta | undefined,
+  voiceStatus: ComposerVoiceStatus | undefined,
+): SessionAvatarProps {
+  const type = avatarTypeForSession(session);
+  const listening = voiceStatus === 'listening';
+  const transcribing = voiceStatus === 'transcribing';
 
+  if (listening) return { type, state: 'default', speed: 1.05, whirl: 0.35, glasses: 'none', headphones: true };
+  if (transcribing || activeRun || session.status === 'running') {
+    const highEffort = session.thinkingEffort === 'high' || session.thinkingEffort === 'max';
+    return {
+      type,
+      state: 'working',
+      speed: highEffort ? 1.55 : 1.2,
+      whirl: highEffort ? 0.9 : 0.6,
+      glasses: highEffort ? 'round' : 'none',
+      headphones: false,
+    };
+  }
+  if (session.status === 'needs-approval') return { type, state: 'default', speed: 0.9, whirl: 0.25, glasses: 'square', headphones: false };
+  if (session.status === 'error') return { type, state: 'sleeping', speed: 0.85, whirl: 0.2, glasses: 'none', headphones: false };
   return {
-    type: avatarTypeForSession(session),
-    state,
-    speed: isRunning ? Number((modelProf.avatarSpeed * 1.25).toFixed(2)) : modelProf.avatarSpeed,
-    whirl: isRunning ? 1 : session.thinkingEffort === 'max' && state === 'working' ? 0.55 : 0,
-    glasses: session.thinkingEffort === 'max' ? 'square' : session.thinkingEffort === 'high' ? 'round' : 'none',
-    headphones: isListening || session.allowedTools.includes('slack'),
+    type,
+    state: 'default',
+    speed: 0.85,
+    whirl: 0.2,
+    glasses: session.thinkingEffort === 'max' ? 'round' : 'none',
+    headphones: false,
   };
 }
 
-export function orbStateForSession(
-  status: AgentSession['status'],
-  voiceStatus?: string,
-  activeRun?: ActiveAgentRun,
-): OrbState {
-  if (voiceStatus === 'listening') return 'listening';
-  if (voiceStatus === 'transcribing') return 'composing';
-  if (activeRun) return activeRun.phase;
-  if (status === 'waiting-step-up' || status === 'waiting-human') return 'solving';
-  if (status === 'running') return 'working';
-  return 'breathing';
-}
-
-export interface AdaptiveOrbProps {
+export interface SessionOrbProps {
   readonly state: OrbState;
   readonly speed: number;
   readonly dots: number;
@@ -95,50 +73,25 @@ export interface AdaptiveOrbProps {
   readonly visible: boolean;
 }
 
-/** Derives live ThinkingOrb geometry, speed, density, and label from model, effort, active run, and voice state. */
 export function orbPropsForSession(
   session: AgentSession | undefined,
-  activeRun?: ActiveAgentRun,
-  voiceStatus?: string,
-): AdaptiveOrbProps {
-  if (!session) {
-    return { state: 'breathing', speed: 1, dots: 1, label: '', visible: false };
+  activeRun: ActiveRunMeta | undefined,
+  voiceStatus: ComposerVoiceStatus,
+): SessionOrbProps {
+  if (voiceStatus === 'listening') return { state: 'listening', speed: 1.25, dots: 7, label: 'Listening…', visible: true };
+  if (voiceStatus === 'transcribing') return { state: 'working', speed: 1.35, dots: 7, label: 'Transcribing locally…', visible: true };
+  if (activeRun) {
+    const high = session?.thinkingEffort === 'high' || session?.thinkingEffort === 'max';
+    return {
+      state: activeRun.label.includes('approval') ? 'breathing' : high ? 'solving' : 'working',
+      speed: high ? 1.55 : 1.18,
+      dots: high ? 9 : 7,
+      label: activeRun.label,
+      visible: true,
+    };
   }
-  const modelProf = getModelProfile(session.model);
-  const effortProf = getEffortProfile(session.thinkingEffort);
-  const state = orbStateForSession(session.status, voiceStatus, activeRun);
-  const visible =
-    voiceStatus === 'listening' ||
-    voiceStatus === 'transcribing' ||
-    Boolean(activeRun) ||
-    session.status === 'running' ||
-    session.status === 'waiting-human' ||
-    session.status === 'waiting-step-up';
-
-  const label =
-    voiceStatus === 'listening'
-      ? 'Listening…'
-      : voiceStatus === 'transcribing'
-        ? 'Transcribing voice…'
-        : activeRun
-          ? activeRun.label
-          : session.status === 'waiting-step-up'
-            ? 'Waiting on PingOne Gate approval…'
-            : session.status === 'waiting-human'
-              ? 'Waiting for your decision…'
-              : 'Running policy checks…';
-
-  return {
-    state,
-    speed: modelProf.orbSpeed,
-    dots: effortProf.orbDotDensity,
-    label,
-    visible,
-  };
+  if (session?.status === 'needs-approval') {
+    return { state: 'breathing', speed: 0.8, dots: 6, label: 'Waiting for approval…', visible: true };
+  }
+  return { state: 'breathing', speed: 0.7, dots: 5, label: 'Ready', visible: false };
 }
-
-export function sessionDisplayTitle(session: AgentSession, bg: HalftoneBackground): string {
-  return session.displayTitle?.trim() || bg.title;
-}
-
-export { SELECTABLE_TOOLS, type BuiltinToolSpec as SelectableTool } from './toolRegistry';

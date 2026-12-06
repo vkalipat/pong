@@ -1,258 +1,191 @@
-// First-run Pong workspace onboarding modal following the frosted liquid-glass design system.
-// 4 lean steps: Identity -> Model -> Connectors -> Launch.
-import { useEffect, useMemo, useRef, useState } from 'react';
+// Personalized 4-step first-run onboarding wizard:
+// 1. Local CLI Engines & Defaults  2. Local Projects  3. Discovered MCP Servers  4. Launch / Resume
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Liquid } from 'liquid-gooey';
-import { useCockpit } from '../../lib/cockpitController';
-import { CLAUDE_MODELS, parseImportedMcpJson } from '../../lib/orgConfig';
-import {
-  BUILTIN_TOOLS,
-  createMcpServerFromPreset,
-  MCP_CONNECTOR_PRESETS,
-  testModelRouteConnector,
-  validateImportedMcpServer,
-} from '../../lib/toolRegistry';
-import type { AnthropicOrgConfig, AnthropicRouteKind, ClaudeModelId, ImportedMcpServer } from '../../types/cockpit';
+import { usePong } from '../../lib/pongController';
+import { PERMISSION_MODES } from '../../lib/pongCatalog';
+import type { McpProbeResult, PermissionMode, ProviderId } from '../../types/pong';
 import { PongLogo } from '../PongLogo';
 import { PixelSelect } from '../widgets/PixelGridPopover';
 import { ModalFrame } from './SettingsModal';
 import '../../styles/extensions.css';
 
-export const ONBOARDING_STORAGE_KEY = 'pong.onboarded.v1';
-
-export function shouldAutoOpenOnboarding(
-  storage: Pick<Storage, 'getItem'> | undefined,
-  search = '',
-): boolean {
-  if (typeof search === 'string' && new URLSearchParams(search).get('skipOnboarding') === '1') {
-    return false;
-  }
-  try {
-    return storage?.getItem(ONBOARDING_STORAGE_KEY) !== '1';
-  } catch {
-    return false;
-  }
-}
-
-export function markOnboardingComplete(storage: Pick<Storage, 'setItem'> | undefined): void {
-  try {
-    storage?.setItem(ONBOARDING_STORAGE_KEY, '1');
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
-}
-
-type StepId = 'identity' | 'model' | 'connectors' | 'launch';
+type StepId = 'engines' | 'projects' | 'mcp' | 'launch';
 
 const STEPS: readonly { readonly id: StepId; readonly label: string }[] = [
-  { id: 'identity', label: '1. Identity' },
-  { id: 'model', label: '2. Model' },
-  { id: 'connectors', label: '3. Connectors' },
-  { id: 'launch', label: '4. Launch' },
-];
-
-const ROUTES: readonly { readonly value: AnthropicRouteKind; readonly label: string }[] = [
-  { value: 'anthropic-org', label: 'Anthropic API' },
-  { value: 'bedrock', label: 'Amazon Bedrock' },
-  { value: 'vertex', label: 'Google Vertex' },
+  { id: 'engines', label: '1. Engines' },
+  { id: 'projects', label: '2. Projects' },
+  { id: 'mcp', label: '3. MCP' },
+  { id: 'launch', label: '4. Start' },
 ];
 
 export interface OnboardingModalProps {
-  readonly onComplete: () => void;
-  readonly onSkip: () => void;
+  readonly onClose: () => void;
+  readonly onLaunched?: (sessionId: string) => void;
 }
 
-export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
-  const { controller, vm } = useCockpit();
-  const { orgConfig: org, slackWorkspace } = vm.state;
-  const active = vm.activeSession;
+export function OnboardingModal({ onClose, onLaunched }: OnboardingModalProps) {
+  const { controller, vm } = usePong();
+  const { profile, projects } = vm.state;
+  const { providers, discoveredProjects, resumableSessions, homeDir } = vm.discovery;
 
-  const [stepIdx, setStepIdx] = useState(0);
-  const step = STEPS[stepIdx]!;
-
-  // Step 1: Identity & PingOne
-  const [userDisplayName, setUserDisplayName] = useState(org.userDisplayName || 'Demo Owner');
-  const [userEmail, setUserEmail] = useState(org.userEmail || 'demo.owner@pingidentity.com');
-  const [pingOneHomeEnv, setPingOneHomeEnv] = useState(org.pingOneHomeEnv || 'pong-home');
-  const [pingOneSandboxEnv, setPingOneSandboxEnv] = useState(org.pingOneSandboxEnv || 'bank-demo');
-  const [pingOneSsoEnabled, setPingOneSsoEnabled] = useState(org.pingOneSsoEnabled);
-
-  // Step 2: Model route
-  const [route, setRoute] = useState<AnthropicRouteKind>(org.route);
-  const [orgId, setOrgId] = useState(org.orgId);
-  const [workspaceId, setWorkspaceId] = useState(org.workspaceId);
-  const [bedrockRegion, setBedrockRegion] = useState(org.bedrockRegion ?? 'us-west-2');
-  const [bedrockRoleArn, setBedrockRoleArn] = useState(org.bedrockRoleArn ?? '');
-  const [vertexProjectId, setVertexProjectId] = useState(org.vertexProjectId ?? '');
-  const [vertexRegion, setVertexRegion] = useState(org.vertexRegion ?? 'us-east5');
-  const [defaultModel, setDefaultModel] = useState<ClaudeModelId>(org.defaultModel);
-
-  // Step 3: Tools & Connectors
-  const builtinIdSet = useMemo(() => new Set(BUILTIN_TOOLS.map((t) => t.id)), []);
-  const [starterTools, setStarterTools] = useState<string[]>(() =>
-    active ? active.allowedTools.filter((t) => builtinIdSet.has(t)) : ['pingone', 'terminal', 'slack'],
+  const uid = useId();
+  const [step, setStep] = useState<StepId>('engines');
+  const [userName, setUserName] = useState(profile.userName || '');
+  const [defaultProvider, setDefaultProvider] = useState<ProviderId>(
+    providers.find((p) => p.id === profile.defaultProvider && p.available)?.id ??
+      providers.find((p) => p.available)?.id ??
+      'claude',
   );
-  const [selectedPresets, setSelectedPresets] = useState<string[]>(() =>
-    MCP_CONNECTOR_PRESETS.filter((p) => org.importedSetup.mcpServers.some((m) => m.id === p.id && m.enabled)).map((p) => p.id),
-  );
-  const [showJsonImport, setShowJsonImport] = useState(false);
-  const [rawJson, setRawJson] = useState('');
-  const [importedExtra, setImportedExtra] = useState<ImportedMcpServer[]>([]);
-  const [importNote, setImportNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [slackChannel, setSlackChannel] = useState(slackWorkspace.defaultChannels[0] ?? '#pong-demo');
+  const provInfo = providers.find((p) => p.id === defaultProvider);
+  const [defaultModel, setDefaultModel] = useState(provInfo?.models[0]?.id || profile.defaultModel);
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>(profile.defaultPermissionMode);
 
-  // Liquid step pill measurement
+  const [pinnedPaths, setPinnedPaths] = useState<string[]>(() => {
+    if (projects.length > 0) return projects.map((p) => p.path);
+    return discoveredProjects.slice(0, 3).map((p) => p.path);
+  });
+  const [manualPath, setManualPath] = useState('');
+  const [projectErr, setProjectErr] = useState<string | null>(null);
+
+  const [mcpProbes, setMcpProbes] = useState<Record<string, McpProbeResult | 'testing'>>({});
+  const [startMode, setStartMode] = useState<'fresh' | 'resume' | 'empty'>('fresh');
+  const [selectedResumeId, setSelectedResumeId] = useState<string>(resumableSessions[0]?.cliSessionId ?? '');
+  const [isolateWorktree, setIsolateWorktree] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const stepIdx = STEPS.findIndex((s) => s.id === step);
   const stepWrapRef = useRef<HTMLDivElement>(null);
-  const [pill, setPill] = useState({ left: 0, top: 0, width: 0, height: 0 });
+  const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
+
   useEffect(() => {
     const wrap = stepWrapRef.current;
     const measure = () => {
-      const btn = wrap?.querySelector<HTMLElement>(`[data-ob-step="${step.id}"]`);
-      if (!wrap || !btn) return;
-      setPill({ left: btn.offsetLeft, top: btn.offsetTop, width: btn.offsetWidth, height: btn.offsetHeight });
+      const el = wrap?.querySelector<HTMLElement>(`[data-ob-step="${step}"]`);
+      if (!wrap || !el) return;
+      setPill({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
     };
     measure();
     const ro = wrap ? new ResizeObserver(measure) : null;
     if (wrap) ro?.observe(wrap);
     return () => ro?.disconnect();
-  }, [step.id]);
+  }, [step]);
 
-  const draftOrg: AnthropicOrgConfig = useMemo(
-    () => ({
-      ...org,
-      userDisplayName,
-      userEmail,
-      pingOneHomeEnv,
-      pingOneSandboxEnv,
-      pingOneSsoEnabled,
-      route,
-      orgId,
-      workspaceId,
-      bedrockRegion,
-      bedrockRoleArn,
-      vertexProjectId,
-      vertexRegion,
-      defaultModel,
-    }),
-    [
-      org,
-      userDisplayName,
-      userEmail,
-      pingOneHomeEnv,
-      pingOneSandboxEnv,
-      pingOneSsoEnabled,
-      route,
-      orgId,
-      workspaceId,
-      bedrockRegion,
-      bedrockRoleArn,
-      vertexProjectId,
-      vertexRegion,
-      defaultModel,
-    ],
-  );
-  const routeCheck = useMemo(() => testModelRouteConnector(draftOrg), [draftOrg]);
-
-  const toggleTool = (id: string) => {
-    setStarterTools((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const onStepKeyDown = (idx: number) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    const last = STEPS.length - 1;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = idx === last ? 0 : idx + 1;
+    else if (e.key === 'ArrowLeft') nextIdx = idx === 0 ? last : idx - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    setStep(STEPS[nextIdx]!.id);
   };
 
-  const togglePreset = (id: string) => {
-    setSelectedPresets((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleProjectPin = (dirPath: string) => {
+    setPinnedPaths((prev) => (prev.includes(dirPath) ? prev.filter((p) => p !== dirPath) : [...prev, dirPath]));
   };
 
-  const handleImportJson = () => {
-    const parsed = parseImportedMcpJson(rawJson);
-    if (parsed.servers.length === 0) {
-      setImportNote({ ok: false, text: parsed.errors[0] ?? 'No connectors found.' });
-      return;
-    }
-    const presetPool = selectedPresets
-      .map((id) => createMcpServerFromPreset(id))
-      .filter((s): s is ImportedMcpServer => s !== null);
-    const seenPool = [...org.importedSetup.mcpServers, ...presetPool, ...importedExtra];
-    const fresh: ImportedMcpServer[] = [];
-    const errors = [...parsed.errors];
-    for (const s of parsed.servers) {
-      const check = validateImportedMcpServer(s, [...seenPool, ...fresh]);
-      if (!check.ok) {
-        errors.push(check.error);
-        continue;
+  const addCustomFolder = async () => {
+    const clean = manualPath.trim();
+    if (!clean) return;
+    setProjectErr(null);
+    try {
+      const added = await controller.addProject(clean);
+      if (added) {
+        setPinnedPaths((prev) => (prev.includes(added.path) ? prev : [added.path, ...prev]));
+        setManualPath('');
       }
-      // Keep unverified JSON imports Direct (gatedByPingOne: false) until explicitly reviewed in Settings
-      fresh.push({ ...s, enabled: true, gatedByPingOne: false });
+    } catch (err) {
+      setProjectErr(err instanceof Error ? err.message : 'Folder not found.');
     }
-    if (fresh.length > 0) {
-      setImportedExtra((prev) => [...prev, ...fresh]);
-      setRawJson('');
-    }
-    setImportNote({
-      ok: fresh.length > 0 && errors.length === 0,
-      text: [
-        fresh.length > 0 ? `Staged ${fresh.length} connector${fresh.length === 1 ? '' : 's'}.` : 'No connectors staged.',
-        ...errors,
-      ].join(' '),
-    });
   };
 
-  const finish = () => {
-    const presetServers = selectedPresets
-      .map((id) => createMcpServerFromPreset(id, { enabled: true }))
-      .filter((s): s is ImportedMcpServer => s !== null);
-    const disabledPresetIds = MCP_CONNECTOR_PRESETS
-      .filter((p) => !selectedPresets.includes(p.id) && org.importedSetup.mcpServers.some((m) => m.id === p.id))
-      .map((p) => p.id);
-    const deduped = new Map<string, ImportedMcpServer>();
-    for (const s of presetServers) deduped.set(s.id, s);
-    for (const s of importedExtra) if (!deduped.has(s.id)) deduped.set(s.id, s);
-
-    controller.completeOnboarding({
-      userDisplayName,
-      userEmail,
-      pingOneHomeEnv,
-      pingOneSandboxEnv,
-      pingOneSsoEnabled,
-      route,
-      orgId,
-      workspaceId,
-      bedrockRegion,
-      bedrockRoleArn,
-      vertexProjectId,
-      vertexRegion,
-      defaultModel,
-      starterTools,
-      addedMcpServers: Array.from(deduped.values()),
-      disabledPresetIds,
-      defaultSlackChannel: slackChannel,
-    });
-    onComplete();
+  const browseFolder = async () => {
+    setProjectErr(null);
+    try {
+      const added = await controller.pickProjectFolder();
+      if (added) {
+        setPinnedPaths((prev) => (prev.includes(added.path) ? prev : [added.path, ...prev]));
+      }
+    } catch (err) {
+      setProjectErr(err instanceof Error ? err.message : 'Folder picker unavailable.');
+    }
   };
 
-  const gateSetup = org.importedSetup;
-  const gatePolicyOk =
-    gateSetup.preToolUseGateHook && gateSetup.hookOnFailure === 'block' && gateSetup.scrubbedWorkerEnv;
-  const launchStatus =
-    routeCheck.status === 'err' || !gateSetup.preToolUseGateHook
-      ? { tone: 'err', label: routeCheck.status === 'err' ? routeCheck.label : 'Gate hook missing' }
-      : routeCheck.status === 'warn' || !gatePolicyOk
-        ? { tone: 'warn', label: routeCheck.status === 'warn' ? routeCheck.label : 'Gate policy warning' }
-        : { tone: 'ok', label: 'Route & policy ready' };
+  const probeMcp = async (id: string) => {
+    const srv = vm.allMcpServers.find((m) => m.id === id);
+    if (!srv) return;
+    setMcpProbes((prev) => ({ ...prev, [id]: 'testing' }));
+    const res = await controller.testMcp(srv);
+    setMcpProbes((prev) => ({ ...prev, [id]: res }));
+  };
 
-  const chosenModelLabel = CLAUDE_MODELS.find((m) => m.id === defaultModel)?.label.replace(/^Claude\s+/i, '') ?? defaultModel;
-  const chosenToolLabels = BUILTIN_TOOLS.filter((t) => starterTools.includes(t.id)).map((t) => t.label);
-  const chosenConnectorNames = [
-    ...selectedPresets.map((id) => MCP_CONNECTOR_PRESETS.find((p) => p.id === id)?.label ?? id),
-    ...importedExtra.map((s) => s.name),
-  ];
+  const finishSetup = async (skip = false) => {
+    setSaving(true);
+    try {
+      await controller.updateProfile({
+        userName: userName.trim() || profile.userName,
+        defaultProvider,
+        defaultModel,
+        defaultPermissionMode,
+        onboardingCompleted: true,
+      });
+
+      if (!skip) {
+        for (const p of pinnedPaths) {
+          await controller.addProject(p).catch(() => null);
+        }
+
+        if (startMode === 'resume' && selectedResumeId) {
+          const match = resumableSessions.find((s) => s.cliSessionId === selectedResumeId);
+          if (match) {
+            const imported = await controller.importCliSession(match);
+            if (imported) onLaunched?.(imported.id);
+          }
+        } else if (startMode === 'fresh') {
+          const targetCwd = pinnedPaths[0] || discoveredProjects[0]?.path || homeDir;
+          if (targetCwd && provInfo?.available) {
+            const created = await controller.createSession({
+              cwd: targetCwd,
+              provider: defaultProvider,
+              model: defaultModel,
+              permissionMode: defaultPermissionMode,
+              isolateWorktree,
+            });
+            if (created) onLaunched?.(created.id);
+          }
+        }
+      }
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const projectChoices = useMemo(() => {
+    const map = new Map<string, { path: string; name: string; branch?: string }>();
+    for (const p of [...projects, ...discoveredProjects]) {
+      if (!map.has(p.path)) map.set(p.path, p);
+    }
+    return [...map.values()].slice(0, 12);
+  }, [projects, discoveredProjects]);
+
+  const isMacDesktop = Boolean(typeof window !== 'undefined' && window.pongDesktop?.isDesktop);
 
   return (
     <ModalFrame
       title="Pong"
-      subtitle="Workspace setup"
-      icon={<PongLogo size={26} />}
+      subtitle="Personalize your local agent workspace"
+      icon={<PongLogo size={26} active />}
       wide
-      onClose={onSkip}
+      onClose={() => void finishSetup(true)}
       headerActions={
-        <button className="compact-btn" type="button" onClick={onSkip}>
+        <button className="compact-btn" type="button" disabled={saving} onClick={() => void finishSetup(true)}>
           Skip
         </button>
       }
@@ -260,16 +193,16 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
       <div className="ob-shell">
         <Liquid
           ref={stepWrapRef}
-          className="hl-goo-tabs ob-steps"
+          className="hl-goo-tabs ov-tabs ob-steps"
           blur={4}
           contrast={20}
           fill="#ffffff"
           shadow="inset 0 1px 0 rgba(255, 255, 255, 0.35)"
-          role="navigation"
+          role="tablist"
           aria-label="Setup steps"
         >
           {pill.width > 0 && (
-            <Liquid.Item effect="move" move={{ springiness: 0.68, wobble: 0.22, stretch: 0.18, trail: 0.16 }}>
+            <Liquid.Item effect="move" move={{ springiness: 0.64, wobble: 0.3, stretch: 0.24, trail: 0.28 }}>
               <span
                 className="hl-goo-pill ov-tab-pill"
                 style={{
@@ -289,11 +222,15 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
           {STEPS.map((s, idx) => (
             <button
               key={s.id}
+              id={`${uid}-step-${s.id}`}
               type="button"
+              role="tab"
               data-ob-step={s.id}
-              aria-current={idx === stepIdx ? 'step' : undefined}
-              className={`hl-goo-tab ob-step-btn${idx === stepIdx ? ' active' : ''}`}
-              onClick={() => setStepIdx(idx)}
+              tabIndex={step === s.id ? 0 : -1}
+              aria-selected={step === s.id}
+              className={`hl-goo-tab ob-step-btn${step === s.id ? ' active' : ''}`}
+              onClick={() => setStep(s.id)}
+              onKeyDown={onStepKeyDown(idx)}
             >
               {s.label}
             </button>
@@ -301,115 +238,46 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
         </Liquid>
 
         <div className="ob-body">
-          {step.id === 'identity' && (
+          {step === 'engines' && (
             <div className="set-pane">
               <div className="set-group">
-                <label className="set-row">
-                  <span className="set-row-label">Name</span>
-                  <input
-                    className="set-input"
-                    value={userDisplayName}
-                    placeholder="Your name"
-                    autoFocus
-                    onChange={(e) => setUserDisplayName(e.target.value)}
-                  />
-                </label>
-                <label className="set-row">
-                  <span className="set-row-label">Email</span>
-                  <input
-                    className="set-input mono"
-                    value={userEmail}
-                    placeholder="you@company.com"
-                    onChange={(e) => setUserEmail(e.target.value)}
-                  />
-                </label>
+                {providers.map((p) => (
+                  <div key={p.id} className="set-row">
+                    <div>
+                      <div className="set-row-label">{p.label}</div>
+                      <div className="card-meta mono">{p.available ? p.version || p.binaryPath : 'Not detected on PATH'}</div>
+                    </div>
+                    <span className={`set-status-dot ${p.available ? 'ok' : 'warn'}`}>
+                      {p.available ? 'Detected' : 'Missing'}
+                    </span>
+                  </div>
+                ))}
               </div>
 
               <div className="set-group">
-                <div className="set-row">
-                  <span className="set-row-label">PingOne SSO</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={pingOneSsoEnabled}
-                    aria-label="PingOne SSO"
-                    className="set-switch-hit"
-                    onClick={() => setPingOneSsoEnabled((v) => !v)}
-                  >
-                    <span className={pingOneSsoEnabled ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                  </button>
-                </div>
                 <label className="set-row">
-                  <span className="set-row-label">Home env</span>
-                  <input
-                    className="set-input mono"
-                    value={pingOneHomeEnv}
-                    onChange={(e) => setPingOneHomeEnv(e.target.value)}
-                  />
+                  <span className="set-row-label">Your name</span>
+                  <input className="set-input" value={userName} onChange={(e) => setUserName(e.target.value)} />
                 </label>
-                <label className="set-row">
-                  <span className="set-row-label">Sandbox env</span>
-                  <input
-                    className="set-input mono"
-                    value={pingOneSandboxEnv}
-                    onChange={(e) => setPingOneSandboxEnv(e.target.value)}
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-
-          {step.id === 'model' && (
-            <div className="set-pane">
-              <div className="set-group">
                 <div className="set-row">
-                  <span className="set-row-label">Provider</span>
+                  <span className="set-row-label">Default engine</span>
                   <div className="set-select-wrap">
                     <PixelSelect
-                      label="Model provider"
+                      label="Default engine"
                       className="set-input"
-                      value={route}
-                      options={ROUTES}
-                      onChange={setRoute}
+                      value={defaultProvider}
+                      options={providers.map((p) => ({
+                        value: p.id,
+                        label: p.available ? p.label : `${p.label} (missing)`,
+                      }))}
+                      onChange={(next) => {
+                        setDefaultProvider(next);
+                        const info = providers.find((x) => x.id === next);
+                        if (info?.models[0]) setDefaultModel(info.models[0].id);
+                      }}
                     />
                   </div>
                 </div>
-                {route === 'anthropic-org' && (
-                  <>
-                    <label className="set-row">
-                      <span className="set-row-label">Org ID</span>
-                      <input className="set-input mono" value={orgId} onChange={(e) => setOrgId(e.target.value)} />
-                    </label>
-                    <label className="set-row">
-                      <span className="set-row-label">Workspace ID</span>
-                      <input className="set-input mono" value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} />
-                    </label>
-                  </>
-                )}
-                {route === 'bedrock' && (
-                  <>
-                    <label className="set-row">
-                      <span className="set-row-label">Region</span>
-                      <input className="set-input mono" value={bedrockRegion} onChange={(e) => setBedrockRegion(e.target.value)} />
-                    </label>
-                    <label className="set-row">
-                      <span className="set-row-label">Role ARN</span>
-                      <input className="set-input mono" value={bedrockRoleArn} onChange={(e) => setBedrockRoleArn(e.target.value)} />
-                    </label>
-                  </>
-                )}
-                {route === 'vertex' && (
-                  <>
-                    <label className="set-row">
-                      <span className="set-row-label">Project ID</span>
-                      <input className="set-input mono" value={vertexProjectId} onChange={(e) => setVertexProjectId(e.target.value)} />
-                    </label>
-                    <label className="set-row">
-                      <span className="set-row-label">Region</span>
-                      <input className="set-input mono" value={vertexRegion} onChange={(e) => setVertexRegion(e.target.value)} />
-                    </label>
-                  </>
-                )}
                 <div className="set-row">
                   <span className="set-row-label">Default model</span>
                   <div className="set-select-wrap">
@@ -417,150 +285,206 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
                       label="Default model"
                       className="set-input"
                       value={defaultModel}
-                      options={CLAUDE_MODELS.map((m) => ({ value: m.id, label: m.label.replace(/^Claude\s+/i, '') }))}
+                      options={(provInfo?.models ?? [{ id: defaultModel, label: defaultModel, contextWindow: 1_000_000 }]).map((m) => ({
+                        value: m.id,
+                        label: m.label,
+                      }))}
                       onChange={setDefaultModel}
                     />
                   </div>
                 </div>
-              </div>
-
-              <div className="ob-status-line">
-                <span className={`set-status-dot ${routeCheck.status}`}>{routeCheck.label}</span>
-                <span className="set-note">{routeCheck.detail}</span>
+                <div className="set-row">
+                  <span className="set-row-label">Permissions</span>
+                  <div className="set-select-wrap">
+                    <PixelSelect
+                      label="Default permission mode"
+                      className="set-input"
+                      value={defaultPermissionMode}
+                      options={PERMISSION_MODES.map((m) => ({ value: m.id, label: m.label }))}
+                      onChange={setDefaultPermissionMode}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}
 
-          {step.id === 'connectors' && (
+          {step === 'projects' && (
             <div className="set-pane">
-              <div className="ob-block">
-                <span className="field-label">Tools</span>
-                <div className="ob-tool-grid">
-                  {BUILTIN_TOOLS.map((t) => {
-                    const on = starterTools.includes(t.id);
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        className={`ob-tool-tile${on ? ' on' : ''}`}
-                        aria-pressed={on}
-                        onClick={() => toggleTool(t.id)}
-                      >
-                        <div className="ob-tool-top">
-                          <span className="strong">{t.label}</span>
-                          <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
-                        </div>
-                        <span className="ob-tool-sub">{t.summary}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="ob-block">
-                <div className="set-pane-head">
-                  <span className="field-label">MCP connectors</span>
-                  <button
-                    className="compact-btn"
-                    type="button"
-                    onClick={() => setShowJsonImport((v) => !v)}
-                  >
-                    {showJsonImport ? 'Hide JSON' : 'Import JSON'}
+              <div className="set-pane-head">
+                <span className="card-meta">Select local git repositories to organize in Pong:</span>
+                {isMacDesktop && (
+                  <button className="compact-btn" type="button" onClick={() => void browseFolder()}>
+                    + Add folder…
                   </button>
-                </div>
-                <div className="ob-tool-grid">
-                  {MCP_CONNECTOR_PRESETS.map((p) => {
-                    const on = selectedPresets.includes(p.id);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`ob-tool-tile${on ? ' on' : ''}`}
-                        aria-pressed={on}
-                        onClick={() => togglePreset(p.id)}
-                      >
-                        <div className="ob-tool-top">
-                          <span className="strong">{p.label}</span>
-                          <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
-                        </div>
-                        <span className="ob-tool-sub">{p.summary}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {showJsonImport && (
-                  <div className="set-import-box">
-                    <textarea
-                      className="set-textarea mono"
-                      rows={3}
-                      spellCheck={false}
-                      placeholder="Paste .mcp.json or mcpServers JSON"
-                      value={rawJson}
-                      onChange={(e) => setRawJson(e.target.value)}
-                    />
-                    <div className="set-import-bar">
-                      <button className="compact-btn" type="button" disabled={!rawJson.trim()} onClick={handleImportJson}>
-                        Stage connectors
-                      </button>
-                      {importNote && <span className={`set-note ${importNote.ok ? 'ok' : 'err'}`}>{importNote.text}</span>}
-                    </div>
-                  </div>
                 )}
               </div>
 
+              <div className="ob-tool-grid">
+                {projectChoices.map((p) => {
+                  const pinned = pinnedPaths.includes(p.path);
+                  return (
+                    <button
+                      key={p.path}
+                      type="button"
+                      className={`ob-tool-tile${pinned ? ' on' : ''}`}
+                      aria-pressed={pinned}
+                      onClick={() => toggleProjectPin(p.path)}
+                    >
+                      <span className="ob-tool-top">
+                        <span className="strong">{p.name}</span>
+                        <span className="mono">{pinned ? '✓' : '+'}</span>
+                      </span>
+                      <span className="ob-tool-sub mono">{p.branch || p.path}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="set-sim-send">
+                <input
+                  className="set-input mono"
+                  placeholder="Or paste a folder path (e.g. ~/Projects/my-app)"
+                  value={manualPath}
+                  onChange={(e) => setManualPath(e.target.value)}
+                />
+                <button className="compact-btn" type="button" onClick={() => void addCustomFolder()}>
+                  Add
+                </button>
+              </div>
+              {projectErr && <div className="set-note err">{projectErr}</div>}
+            </div>
+          )}
+
+          {step === 'mcp' && (
+            <div className="set-pane">
+              <div className="card-meta">
+                Discovered from your local Claude and Codex configs (credentials stay in your local CLI configs and are never stored by Pong):
+              </div>
               <div className="set-group">
-                <label className="set-row">
-                  <span className="set-row-label">Slack channel</span>
-                  <input
-                    className="set-input mono"
-                    value={slackChannel}
-                    placeholder="#pong-demo"
-                    onChange={(e) => setSlackChannel(e.target.value)}
-                  />
-                </label>
+                {vm.allMcpServers.slice(0, 8).map((s) => {
+                  const probe = mcpProbes[s.id];
+                  return (
+                    <div key={s.id} className="set-conn-row">
+                      <div className="set-mcp-id">
+                        <div className="set-conn-title">
+                          <span className="set-mcp-name mono">{s.name}</span>
+                          <span className="set-tag mono">{s.transport}</span>
+                          <span className="set-tag mono">{s.source}</span>
+                        </div>
+                        <span className="set-mcp-end mono">{s.endpointOrCommand}</span>
+                        {probe && probe !== 'testing' && (
+                          <span className={`set-probe-note ${probe.status}`}>{probe.detail}</span>
+                        )}
+                      </div>
+                      <div className="set-conn-actions">
+                        <button
+                          className="compact-btn"
+                          type="button"
+                          disabled={probe === 'testing'}
+                          onClick={() => void probeMcp(s.id)}
+                        >
+                          {probe === 'testing' ? '…' : 'Test'}
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={s.enabled}
+                          aria-label={`Toggle ${s.name}`}
+                          className="set-switch-hit"
+                          onClick={() => void controller.toggleMcp(s.id, !s.enabled)}
+                        >
+                          <span className={s.enabled ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {vm.allMcpServers.length === 0 && (
+                  <div className="set-row">
+                    <span className="card-meta">No local MCP servers detected yet. You can add them anytime in Settings &gt; MCP.</span>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {step.id === 'launch' && (
+          {step === 'launch' && (
             <div className="set-pane">
-              <div className="set-group">
-                <div className="set-row">
-                  <span className="set-row-label">Owner</span>
-                  <span className="set-row-val">{userDisplayName || 'Owner'} · <span className="mono">{userEmail}</span></span>
-                </div>
-                <div className="set-row">
-                  <span className="set-row-label">PingOne</span>
-                  <span className="set-row-val mono">{pingOneHomeEnv} → {pingOneSandboxEnv} · {pingOneSsoEnabled ? 'SSO' : 'Local'}</span>
-                </div>
-                <div className="set-row">
-                  <span className="set-row-label">Model</span>
-                  <span className="set-row-val mono">{route} · {chosenModelLabel}</span>
-                </div>
-                <div className="set-row">
-                  <span className="set-row-label">Tools</span>
-                  <span className="set-row-val">{chosenToolLabels.length > 0 ? chosenToolLabels.join(', ') : 'None'}</span>
-                </div>
-                <div className="set-row">
-                  <span className="set-row-label">Connectors</span>
-                  <span className="set-row-val">
-                    {chosenConnectorNames.length > 0 ? chosenConnectorNames.join(', ') : 'PingOne Gate'}
+              <div className="ob-tool-grid">
+                <button
+                  type="button"
+                  className={`ob-tool-tile${startMode === 'fresh' ? ' on' : ''}`}
+                  onClick={() => setStartMode('fresh')}
+                >
+                  <span className="ob-tool-top">
+                    <span className="strong">Start fresh agent</span>
+                    <span className="mono">{startMode === 'fresh' ? '✓' : ''}</span>
                   </span>
-                </div>
-                <div className="set-row">
-                  <span className="set-row-label">Slack</span>
-                  <span className="set-row-val mono">{slackChannel.trim() || '#pong-demo'}</span>
-                </div>
+                  <span className="ob-tool-sub">Launch {provInfo?.label || defaultProvider} in your top project</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ob-tool-tile${startMode === 'resume' ? ' on' : ''}`}
+                  disabled={resumableSessions.length === 0}
+                  onClick={() => setStartMode('resume')}
+                >
+                  <span className="ob-tool-top">
+                    <span className="strong">Resume CLI session</span>
+                    <span className="mono">{startMode === 'resume' ? '✓' : ''}</span>
+                  </span>
+                  <span className="ob-tool-sub">{resumableSessions.length} local sessions found</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ob-tool-tile${startMode === 'empty' ? ' on' : ''}`}
+                  onClick={() => setStartMode('empty')}
+                >
+                  <span className="ob-tool-top">
+                    <span className="strong">Open clean workspace</span>
+                    <span className="mono">{startMode === 'empty' ? '✓' : ''}</span>
+                  </span>
+                  <span className="ob-tool-sub">Create agents manually when you are ready</span>
+                </button>
               </div>
 
-              <div className="ob-status-line">
-                <span className={`set-status-dot ${launchStatus.tone}`}>{launchStatus.label}</span>
-                <span className="set-note">
-                  PreToolUse hook {gateSetup.preToolUseGateHook ? gateSetup.hookOnFailure : 'missing'} ·{' '}
-                  {gateSetup.scrubbedWorkerEnv ? 'scrubbed worker env' : 'unscrubbed worker env'}
-                </span>
-              </div>
+              {startMode === 'fresh' && (
+                <div className="set-group">
+                  <div className="set-row">
+                    <span className="set-row-label">Isolate in git worktree</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isolateWorktree}
+                      aria-label="Isolate first agent in git worktree"
+                      className="set-switch-hit"
+                      onClick={() => setIsolateWorktree((v) => !v)}
+                    >
+                      <span className={isolateWorktree ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {startMode === 'resume' && resumableSessions.length > 0 && (
+                <div className="set-group">
+                  <div className="set-row">
+                    <span className="set-row-label">Session</span>
+                    <div className="set-select-wrap">
+                      <PixelSelect
+                        label="CLI session to resume"
+                        className="set-input"
+                        value={selectedResumeId}
+                        options={resumableSessions.slice(0, 12).map((s) => ({
+                          value: s.cliSessionId,
+                          label: `${s.projectName} · ${s.provider}`,
+                        }))}
+                        onChange={setSelectedResumeId}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -568,19 +492,19 @@ export function OnboardingModal({ onComplete, onSkip }: OnboardingModalProps) {
         <footer className="ob-foot">
           <div className="ob-foot-left">
             {stepIdx > 0 && (
-              <button className="compact-btn" type="button" onClick={() => setStepIdx((i) => Math.max(0, i - 1))}>
+              <button className="compact-btn" type="button" onClick={() => setStep(STEPS[stepIdx - 1]!.id)}>
                 Back
               </button>
             )}
           </div>
           <div className="ob-foot-right">
             {stepIdx < STEPS.length - 1 ? (
-              <button className="btn-primary" type="button" onClick={() => setStepIdx((i) => Math.min(STEPS.length - 1, i + 1))}>
+              <button className="btn-primary" type="button" onClick={() => setStep(STEPS[stepIdx + 1]!.id)}>
                 Next
               </button>
             ) : (
-              <button className="btn-primary" type="button" onClick={finish}>
-                Launch Pong
+              <button className="btn-primary" type="button" disabled={saving} onClick={() => void finishSetup(false)}>
+                {saving ? 'Starting…' : 'Launch Pong'}
               </button>
             )}
           </div>

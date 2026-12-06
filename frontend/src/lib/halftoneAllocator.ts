@@ -1,11 +1,11 @@
 // Allocates the 80 saved halftone backgrounds so every new agent session gets a fresh scene,
 // and derives frosted-glass tints that stay legible over each scene.
 import { HALFTONE_BACKGROUNDS } from '../data/halftoneBackgrounds';
-import type { HalftoneBackground } from '../types/cockpit';
+import type { HalftoneBackground } from '../types/pong';
 
 const COUNT = HALFTONE_BACKGROUNDS.length;
 
-/** Session id -> 1-based halftone index. Same shape as `CockpitState.backgroundAssignments`. */
+/** Session id -> 1-based halftone index. Same shape as `PongAppState.backgroundAssignments`. */
 export type HalftoneAssignments = Readonly<Record<string, number>>;
 
 function wrapIndex(index: number): number {

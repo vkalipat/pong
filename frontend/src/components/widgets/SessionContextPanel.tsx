@@ -1,7 +1,14 @@
-// Pong SessionContextPanel: neon-bordered pixel-dot context window bar with hover inspection,
-// rescan beam, and compact-cache ember dissolve tailored to PingOne policy sessions.
+// Pong SessionContextPanel: pixel-dot context window meter powered by real CLI token usage & compaction.
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { useCockpit, type ContextSlice } from '../../lib/cockpitController';
+import { usePong } from '../../lib/pongController';
+
+interface ContextSlice {
+  readonly id: string;
+  readonly label: string;
+  readonly tokens: number;
+  readonly color: string;
+  readonly detail: string;
+}
 
 const PITCH = 4.5;
 const DOT = 2.5;
@@ -65,11 +72,10 @@ function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 }
 
 const SLICE_ICONS: Record<string, ReactNode> = {
-  system: <path d="M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6" />,
-  mcp: <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9" />,
-  conversation: <path d="M4 5h16v11H9l-5 4z M8 9.5h8 M8 12.5h5" />,
-  tools: <path d="M4 5h16v14H4z M7.5 9.5l3 2.5-3 2.5 M12.5 15h4" />,
+  input: <path d="M4 5h16v11H9l-5 4z M8 9.5h8 M8 12.5h5" />,
   cached: <path d="M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5L12 21l9-4.5" />,
+  output: <path d="M4 5h16v14H4z M7.5 9.5l3 2.5-3 2.5 M12.5 15h4" />,
+  reasoning: <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9" />,
 };
 
 function SliceIcon({ slice }: { slice: ContextSlice }) {
@@ -81,14 +87,27 @@ function SliceIcon({ slice }: { slice: ContextSlice }) {
 }
 
 export function SessionContextPanel() {
-  const { controller, vm } = useCockpit();
-  const { contextSlices: slices, softWindow, contextMax, compacted } = vm.telemetry;
+  const { controller, vm } = usePong();
+  const session = vm.activeSession;
+  const usage = session?.tokenUsage;
+  const contextMax = usage?.contextMax || 1_000_000;
+  const softWindow = Math.min(200_000, contextMax);
+  const slices = useMemo<readonly ContextSlice[]>(() => {
+    const input = usage?.input ?? 0;
+    const cached = usage?.cached ?? 0;
+    const output = usage?.output ?? 0;
+    const reasoning = usage?.reasoning ?? 0;
+    return [
+      { id: 'input', label: 'Prompt Input', tokens: input, color: '#38bdf8', detail: 'Active turn input tokens' },
+      { id: 'cached', label: 'Cached Context', tokens: cached, color: '#2dd4bf', detail: 'Prompt cache hits from CLI' },
+      { id: 'output', label: 'Output', tokens: output, color: '#c084fc', detail: 'Generated assistant & tool output' },
+      { id: 'reasoning', label: 'Reasoning', tokens: reasoning, color: '#fbbf24', detail: 'Extended thinking tokens' },
+    ];
+  }, [usage?.input, usage?.cached, usage?.output, usage?.reasoning]);
   const total = useMemo(() => slices.reduce((sum, s) => sum + s.tokens, 0), [slices]);
   const window_ = total <= softWindow ? softWindow : contextMax;
-  const reclaimable = useMemo(
-    () => slices.reduce((sum, s) => sum + (s.reclaimableTokens ?? (s.reclaimable ? s.tokens : 0)), 0),
-    [slices],
-  );
+  const reclaimable = usage?.cached ?? 0;
+  const isRunning = Boolean(session && vm.activeRuns[session.id]);
 
   const barRef = useRef<HTMLCanvasElement>(null);
   const fxRef = useRef<HTMLCanvasElement>(null);
@@ -317,7 +336,7 @@ export function SessionContextPanel() {
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const onCompact = () => {
-    if (compacted) return;
+    if (!session || isRunning) return;
     const bar = barRef.current;
     if (bar && !prefersReducedMotion()) {
       const width = bar.getBoundingClientRect().width;
@@ -326,7 +345,7 @@ export function SessionContextPanel() {
       const embers: Ember[] = [];
       slices.forEach((s, i) => {
         const seg = segs[i];
-        if (!s.reclaimable || !seg) return;
+        if (s.id !== 'cached' || !seg) return;
         for (let x = seg.x; x < seg.x + seg.w; x += PITCH) {
           for (let y = PAD; y < h - PAD; y += PITCH) {
             if (Math.random() > 0.3) continue;
@@ -343,7 +362,8 @@ export function SessionContextPanel() {
       });
       embersRef.current = embers.slice(0, 260);
     }
-    setFreed(controller.compactContext());
+    setFreed(reclaimable);
+    void controller.compactSession(session.id);
     runLoop();
   };
 
@@ -353,7 +373,7 @@ export function SessionContextPanel() {
       sweepRef.current = performance.now();
       setScanning(true);
     }
-    controller.rescanContext();
+    void controller.rescanDiscovery();
     runLoop();
   };
 
@@ -397,7 +417,7 @@ export function SessionContextPanel() {
         {scanning ? (
           <>
             <span className="sc-status-strong">Scanning</span>
-            <span className="sc-mono">PingOne rules &amp; Gate schemas</span>
+            <span className="sc-mono">local CLI engines &amp; workspace</span>
           </>
         ) : focusSlice ? (
           <>
@@ -408,13 +428,11 @@ export function SessionContextPanel() {
             </span>
             <span className="sc-status-detail">{focusSlice.detail}</span>
           </>
-        ) : compacted && freed !== null ? (
-          <>
-            <span className="sc-check">✓</span>
-            <span>Freed {formatTokens(freed)} · {formatTokens(free)} free</span>
-          </>
         ) : (
-          <span>{formatTokens(free)} free · {formatTokens(contextMax)} cap</span>
+          <span>
+            {formatTokens(free)} free · {formatTokens(contextMax)} cap
+            {typeof session?.costUsd === 'number' ? ` · $${session.costUsd.toFixed(3)}` : ''}
+          </span>
         )}
       </div>
 
@@ -452,22 +470,22 @@ export function SessionContextPanel() {
 
       <footer className="sc-actions">
         <span className="sc-actions-msg">
-          {compacted ? (
+          {freed !== null ? (
             <>
               <span className="sc-check">✓</span>
-              {freed !== null ? `Freed ${formatTokens(freed)}` : 'Compacted'}
+              Compact requested
             </>
           ) : (
             <>
-              <svg className="sc-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg className="sc-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 3l9 4.5-9 4.5-9-4.5z M3 12l9 4.5 9-4.5 M3 16.5L12 21l9-4.5" />
               </svg>
-              {formatTokens(reclaimable)} reclaimable
+              {reclaimable > 0 ? `${formatTokens(reclaimable)} cached` : 'Live CLI telemetry'}
             </>
           )}
         </span>
-        <button className="sc-compact" type="button" onClick={onCompact} disabled={compacted || reclaimable === 0}>
-          {compacted ? 'Compacted' : 'Compact'}
+        <button className="sc-compact" type="button" onClick={onCompact} disabled={!session || isRunning}>
+          Compact
         </button>
       </footer>
     </section>

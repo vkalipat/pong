@@ -1,5 +1,5 @@
 // Local open-source speech-to-text: model catalog, worker message protocol, and a typed client.
-import type { LocalVoiceModelId, LocalVoiceModelSpec, VoiceModelInstallStatus } from '../types/cockpit';
+import type { LocalVoiceModelId, LocalVoiceModelSpec, VoiceModelInstallStatus } from '../types/pong';
 
 export const LOCAL_MODELS_BASE_PATH = '/models/';
 export const MOONSHINE_FRAME_SAMPLES = 80; // 5 ms @ 16 kHz required by Moonshine v2 frontend

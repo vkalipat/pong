@@ -1,17 +1,14 @@
-// Interactive SHA-256 hash-chain pixel topology visualizer for the PingOne Gate Audit Trail.
-// Renders every entry as a deterministic pixel-bit block linked by animated hash bridges;
-// ripples crimson fracture pixels from the first invalid entry on tamper detection, sweeps an
-// emerald laser pulse on restore, and supports full keyboard navigation.
+// Interactive SHA-256 hash-chain pixel topology visualizer for the local Pong Audit Trail.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import type { GateDecision, TrailEntry, TrailVerificationResult } from '../../types/cockpit';
+import type { AuditEntry, AuditVerification } from '../../types/pong';
 
-const GREEN_DECISIONS: ReadonlySet<GateDecision> = new Set(['allowed-read', 'step-up-approved']);
-const AMBER_DECISIONS: ReadonlySet<GateDecision> = new Set(['ask-card', 'step-up-held']);
+const GREEN_DECISIONS: ReadonlySet<string> = new Set(['allowed', 'approved', 'tool-ok']);
+const AMBER_DECISIONS: ReadonlySet<string> = new Set(['approval-requested']);
 
 const getReducedMotion = () =>
   typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
-function nodeColor(decision: GateDecision, broken: boolean): string {
+function nodeColor(decision: string, broken: boolean): string {
   if (broken) return '#fb7185';
   if (GREEN_DECISIONS.has(decision)) return '#4ade80';
   if (AMBER_DECISIONS.has(decision)) return '#fbbf24';
@@ -36,8 +33,8 @@ function fitCanvas(canvas: HTMLCanvasElement) {
 }
 
 export interface AuditChainCanvasProps {
-  readonly trail: readonly TrailEntry[];
-  readonly verification: TrailVerificationResult;
+  readonly trail: readonly AuditEntry[];
+  readonly verification: AuditVerification;
   readonly checking?: boolean;
   readonly selectedSeq: number | null;
   readonly onSelectSeq: (seq: number) => void;

@@ -1,9 +1,9 @@
 // Full-viewport high-clarity native-resolution landmark dither backdrop (zero cursor glow)
 // plus the 80-scene LandmarkScenePicker with 4px pixel-grid tile reveal.
 import { useEffect, useRef, useState } from 'react';
-import { useCockpit } from '../../lib/cockpitController';
+import { usePong } from '../../lib/pongController';
 import { HALFTONE_BACKGROUNDS } from '../../data/halftoneBackgrounds';
-import type { HalftoneBackground } from '../../types/cockpit';
+import type { HalftoneBackground } from '../../types/pong';
 import { PixelGridPopover } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
@@ -135,7 +135,7 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function LandmarkBackdrop() {
-  const { vm } = useCockpit();
+  const { vm } = usePong();
   const bg = vm.activeBackground;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -428,7 +428,7 @@ export function LandmarkBackdrop() {
 
 /** Circular landmark swatch button opening the 80-scene gallery with 4px pixel-grid reveal. */
 export function LandmarkScenePicker() {
-  const { controller, vm } = useCockpit();
+  const { controller, vm } = usePong();
   const [open, setOpen] = useState(false);
   const chipRef = useRef<HTMLButtonElement>(null);
   const session = vm.activeSession;
@@ -481,7 +481,7 @@ export function LandmarkScenePicker() {
                 data-horizon={b.horizonHex}
                 title={`${b.title}${owner ? ` · ${owner}` : ''}`}
                 disabled={!session}
-                onClick={() => session && controller.setSessionBackground(session.id, b.index)}
+                onClick={() => session && void controller.updateSession(session.id, { backgroundIndex: b.index })}
               >
                 <img src={b.src} alt={b.title} loading={b.index <= 18 ? 'eager' : 'lazy'} />
                 <span className="scene-thumb-index">{pad2(b.index)}</span>

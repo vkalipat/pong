@@ -1,5 +1,5 @@
 // Auto-generated catalog of all 80 halftone backgrounds from backgrounds.supply/freebies/halftone-backgrounds
-import type { HalftoneBackground } from '../types/cockpit';
+import type { HalftoneBackground } from '../types/pong';
 
 export const HALFTONE_BACKGROUNDS: readonly HalftoneBackground[] = [
   {

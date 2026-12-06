@@ -1,6 +1,6 @@
-// Pong CommandComposer powered by voice-glow (VoiceBeam + useMicrophone),
-// thinking-orbs (ThinkingOrb), 4px PixelGridPopover dropdowns, inline ReasoningEffortControl,
-// and local open-source Moonshine STT.
+// Pong CommandComposer powered by voice-glow, thinking-orbs, 4px PixelGridPopover menus,
+// inline ReasoningEffortControl (with Force Touch haptics), real workspace file attachments,
+// dynamic provider model switching, permission mode picker, and local Moonshine v2 Small voice STT.
 import {
   useCallback,
   useEffect,
@@ -14,46 +14,22 @@ import { VoiceBeam, useMicrophone, type VoiceBeamMotion } from 'voice-glow';
 import { ThinkingOrb } from 'thinking-orbs';
 import { PixelGridPopover } from './PixelGridPopover';
 import { ReasoningEffortControl } from './ReasoningEffortControl';
-import { useCockpit } from '../../lib/cockpitController';
-import {
-  BUILTIN_TOOLS,
-  canEnableMcpOnSession,
-  getCustomMcpServers,
-  isMcpServerEnabledOnSession,
-} from '../../lib/toolRegistry';
+import { usePong } from '../../lib/pongController';
+import { PERMISSION_MODES, shortModelLabel, THINKING_EFFORTS } from '../../lib/pongCatalog';
 import {
   checkLocalModelInstalled,
   createLocalSttClient,
   LOCAL_VOICE_MODELS,
   type SttController,
 } from '../../lib/localSttClient';
-import { CLAUDE_MODELS, THINKING_EFFORTS } from '../../lib/orgConfig';
-import {
-  generateSimulatedSpeechFrame,
-  VoiceAudioCapture,
-} from '../../lib/voiceEngine';
-import type { ComposerAttachment } from '../../types/cockpit';
+import { VoiceAudioCapture } from '../../lib/voiceEngine';
+import type { WorkspaceFileEntry } from '../../types/pong';
 import type { SettingsTabId } from '../modals';
 
-type PopoverId = 'attach' | 'model' | 'effort' | 'tools';
-type CaptureMode = 'pending' | 'live' | 'simulated' | null;
-
-const DEMO_DICTATION =
-  'A retail bank: customers sign in with email and password, and a sign-in from an anonymous network or after 30 days away asks for a second factor.';
-
-const CARD_ANSWER_WORDS = /\b(approve[sd]?|approval|deny|denied|reject(ed)?|lgtm)\b/i;
-
-const DEMO_ATTACHMENTS: readonly { readonly attachment: ComposerAttachment; readonly title: string }[] = [
-  { attachment: { id: 'att-demo-har', name: 'signon-failure.har', kind: 'har', sizeLabel: '412 KB' }, title: 'signon-failure.har' },
-  { attachment: { id: 'att-demo-tf', name: 'bank-demo-tenant.tf', kind: 'terraform-spec', sizeLabel: '18 KB' }, title: 'bank-demo-tenant.tf' },
-  { attachment: { id: 'att-demo-forgerock', name: 'forgerock-am-export.json', kind: 'forgerock-export', sizeLabel: '2.1 MB' }, title: 'forgerock-am-export.json' },
-];
+type PopoverId = 'attach' | 'model' | 'effort' | 'mode';
 
 const MIN_FINAL_SAMPLES = 16000 * 0.3;
 const PARTIAL_INTERVAL_MS = 1500;
-const SIM_WORD_MS = 210;
-const SIM_FINALIZE_MS = 650;
-const HINT_MS = 4500;
 
 const joinText = (a: string, b: string) => [a.trim(), b.trim()].filter(Boolean).join(' ');
 
@@ -62,8 +38,6 @@ function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
-
-const shortModelLabel = (label: string) => label.replace(/^Claude\s+/i, '');
 
 const ChevronIcon = () => (
   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -85,10 +59,10 @@ const CheckIcon = () => (
 );
 
 const POPOVER_LABELS: Readonly<Record<PopoverId, string>> = {
-  attach: 'Attach',
+  attach: 'Attach workspace file',
   model: 'Model',
   effort: 'Reasoning effort',
-  tools: 'Tools',
+  mode: 'Permission mode',
 };
 
 export interface CommandComposerProps {
@@ -97,13 +71,14 @@ export interface CommandComposerProps {
 }
 
 export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandComposerProps) {
-  const { controller, vm } = useCockpit();
-  const { composer, orgConfig } = vm.state;
+  const { controller, vm } = usePong();
+  const { composer } = vm;
   const session = vm.activeSession;
+  const isRunning = Boolean(session && vm.activeRuns[session.id]);
   const status = composer.voiceStatus;
   const listening = status === 'listening';
   const transcribing = status === 'transcribing';
-  const busy = listening || transcribing;
+  const voiceBusy = listening || transcribing;
 
   const mic = useMicrophone({
     constraints: {
@@ -115,23 +90,21 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
   });
 
   const [open, setOpen] = useState<{ id: PopoverId; anchor: HTMLElement } | null>(null);
-  const [sentHint, setSentHint] = useState(false);
   const [engaged, setEngaged] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<readonly WorkspaceFileEntry[]>([]);
 
   const micBtnRef = useRef<HTMLButtonElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const captureRef = useRef<VoiceAudioCapture | null>(null);
-  const modeRef = useRef<CaptureMode>(null);
   const sttRef = useRef<SttController | null>(null);
   const pendingFinalRef = useRef<string | null>(null);
   const partialReqIdsRef = useRef<Set<string>>(new Set());
-  const localFilesRef = useRef<Map<string, File>>(new Map());
   const tokenRef = useRef(0);
   const sttGenRef = useRef(0);
   const sessionIdRef = useRef<string | null>(session?.id ?? null);
   sessionIdRef.current = session?.id ?? null;
   const captureSessionIdRef = useRef<string | null>(null);
-  const timersRef = useRef<{ words?: number; partial?: number; finalize?: number; hint?: number }>({});
+  const partialTimerRef = useRef<number | undefined>(undefined);
   const activeStreamRef = useRef<MediaStream | null>(null);
   const micPendingRef = useRef<Promise<MediaStream | null> | null>(null);
   const simLevelRef = useRef(0);
@@ -141,26 +114,13 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
   const beamMotion = useCallback((): VoiceBeamMotion | null => {
     if (!transcribingRef.current) return null;
     const t = performance.now() * 0.0026;
-    return {
-      gather: 1,
-      offset: Math.sin(t) * 0.72,
-      stretch: 0.32,
-      heldLevel: 0.76,
-    };
+    return { gather: 1, offset: Math.sin(t) * 0.72, stretch: 0.32, heldLevel: 0.76 };
   }, []);
 
-  const clearVoiceTimers = useCallback(() => {
-    const t = timersRef.current;
-    window.clearInterval(t.words);
-    window.clearInterval(t.partial);
-    window.clearTimeout(t.finalize);
-    t.words = t.partial = t.finalize = undefined;
-  }, []);
-
-  // Auto-select an installed local speech model if the default is missing offline
+  // Auto-select an installed offline speech model on startup
   useEffect(() => {
     let alive = true;
-    const currentId = controller.getSnapshot().state.composer.voiceModelId;
+    const currentId = controller.getSnapshot().composer.voiceModelId;
     void (async () => {
       if (await checkLocalModelInstalled(currentId)) return;
       for (const m of LOCAL_VOICE_MODELS) {
@@ -176,21 +136,32 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     };
   }, [controller]);
 
-  // Drive VoiceBeam level smoothly during simulated listening and transcribing
+  // Load real workspace files when the Attach popover opens
   useEffect(() => {
-    if ((!listening && !transcribing) || (listening && mic.stream)) {
+    if (open?.id !== 'attach' || !session) return;
+    let alive = true;
+    void controller
+      .getClient()
+      ?.listFiles(session.id)
+      .then((res) => {
+        if (alive) setWorkspaceFiles(res.files);
+      })
+      .catch(() => {
+        if (alive) setWorkspaceFiles([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open?.id, session, controller]);
+
+  useEffect(() => {
+    if (!transcribing) {
       simLevelRef.current = 0;
       return;
     }
     let raf = 0;
     const tick = (now: number) => {
-      if (transcribing) {
-        simLevelRef.current = 0.56 + 0.24 * Math.sin(now * 0.005);
-      } else {
-        const frame = generateSimulatedSpeechFrame(now, 16);
-        const peak = Math.max(...frame.bars);
-        simLevelRef.current = Math.min(1, 0.44 + peak * 0.72);
-      }
+      simLevelRef.current = 0.56 + 0.24 * Math.sin(now * 0.005);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -198,45 +169,21 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
       cancelAnimationFrame(raf);
       simLevelRef.current = 0;
     };
-  }, [listening, transcribing, mic.stream]);
+  }, [transcribing]);
 
-  // Reset stale persisted listening status on mount and dispose on unmount
   useEffect(() => {
-    const s = controller.getSnapshot().state.composer.voiceStatus;
-    if (s === 'listening' || s === 'transcribing') controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
-    const timers = timersRef.current;
     return () => {
       tokenRef.current += 1;
-      clearVoiceTimers();
-      window.clearTimeout(timers.hint);
+      window.clearInterval(partialTimerRef.current);
       activeStreamRef.current?.getTracks().forEach((t) => t.stop());
-      activeStreamRef.current = null;
       void captureRef.current?.dispose();
-      captureRef.current = null;
       sttRef.current?.dispose();
-      sttRef.current = null;
     };
-  }, [controller, clearVoiceTimers]);
+  }, []);
 
-  // Cancel active voice work if the user switches sessions
   useEffect(() => {
-    if (captureSessionIdRef.current === null || captureSessionIdRef.current === (session?.id ?? null)) return;
-    tokenRef.current += 1;
-    partialReqIdsRef.current.clear();
-    clearVoiceTimers();
-    pendingFinalRef.current = null;
-    modeRef.current = null;
-    captureSessionIdRef.current = null;
-    activeStreamRef.current?.getTracks().forEach((t) => t.stop());
-    activeStreamRef.current = null;
-    mic.stop();
-    void captureRef.current?.dispose();
-    captureRef.current = null;
-    const s = controller.getSnapshot().state.composer.voiceStatus;
-    if (s === 'listening' || s === 'transcribing') {
-      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
-    }
-  }, [session?.id, controller, clearVoiceTimers, mic]);
+    if (modalOpen) setOpen(null);
+  }, [modalOpen]);
 
   const ensureStt = (): SttController | null => {
     if (sttRef.current) return sttRef.current;
@@ -244,21 +191,18 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     try {
       const stt = createLocalSttClient({
         onStatus: (s) => {
-          if (gen !== sttGenRef.current) return;
-          controller.updateComposer({ voiceModelStatus: s });
+          if (gen === sttGenRef.current) controller.updateComposer({ voiceModelStatus: s });
         },
         onProgress: (p) => {
-          if (gen !== sttGenRef.current) return;
-          controller.updateComposer({ voiceModelProgress: Math.round(p) });
+          if (gen === sttGenRef.current) controller.updateComposer({ voiceModelProgress: Math.round(p) });
         },
         onTranscript: ({ requestId, text, final }) => {
-          if (gen !== sttGenRef.current) return;
-          if (captureSessionIdRef.current !== sessionIdRef.current) return;
-          const c = controller.getSnapshot().state.composer;
+          if (gen !== sttGenRef.current || captureSessionIdRef.current !== sessionIdRef.current) return;
+          const c = controller.getSnapshot().composer;
           if (!final) {
             if (!partialReqIdsRef.current.has(requestId)) return;
             partialReqIdsRef.current.delete(requestId);
-            if (c.voiceStatus === 'listening' && modeRef.current === 'live') controller.updateComposer({ liveTranscript: text });
+            if (c.voiceStatus === 'listening') controller.updateComposer({ liveTranscript: text });
             return;
           }
           if (requestId !== pendingFinalRef.current) return;
@@ -269,33 +213,30 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
         onError: (message, requestId) => {
           if (gen !== sttGenRef.current) return;
           if (requestId === undefined) {
-            tokenRef.current += 1;
-            partialReqIdsRef.current.clear();
-            clearVoiceTimers();
+            window.clearInterval(partialTimerRef.current);
             pendingFinalRef.current = null;
-            modeRef.current = null;
             captureSessionIdRef.current = null;
             mic.stop();
             void captureRef.current?.dispose();
             captureRef.current = null;
             sttRef.current?.dispose();
             sttRef.current = null;
-            sttGenRef.current += 1;
             controller.updateComposer({
               voiceStatus: 'idle',
               liveTranscript: '',
               voiceModelStatus: 'error',
-              voiceError: `Voice model failed: ${message}`,
+              voiceError: `Local voice model error: ${message}`,
             });
             return;
           }
-          if (requestId !== pendingFinalRef.current) return;
-          pendingFinalRef.current = null;
-          captureSessionIdRef.current = null;
-          controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '', voiceError: `Transcription failed: ${message}` });
+          if (requestId === pendingFinalRef.current) {
+            pendingFinalRef.current = null;
+            captureSessionIdRef.current = null;
+            controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '', voiceError: `Transcription failed: ${message}` });
+          }
         },
       });
-      stt.init(controller.getSnapshot().state.composer.voiceModelId);
+      stt.init(controller.getSnapshot().composer.voiceModelId);
       sttRef.current = stt;
       return stt;
     } catch {
@@ -303,29 +244,12 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     }
   };
 
-  const startSimulatedDictation = (token: number) => {
-    modeRef.current = 'simulated';
-    const words = DEMO_DICTATION.split(' ');
-    let shown = 0;
-    timersRef.current.words = window.setInterval(() => {
-      if (token !== tokenRef.current) return;
-      shown += 1;
-      controller.updateComposer({ liveTranscript: words.slice(0, shown).join(' ') });
-      if (shown >= words.length) {
-        window.clearInterval(timersRef.current.words);
-        timersRef.current.words = undefined;
-        timersRef.current.finalize = window.setTimeout(() => void stopListening(), SIM_FINALIZE_MS);
-      }
-    }, SIM_WORD_MS);
-  };
-
   const startListening = async () => {
-    if (micPendingRef.current || modeRef.current !== null) return;
+    if (micPendingRef.current || listening || transcribing) return;
     const token = ++tokenRef.current;
     captureSessionIdRef.current = sessionIdRef.current;
     partialReqIdsRef.current.clear();
-    clearVoiceTimers();
-    modeRef.current = 'pending';
+    window.clearInterval(partialTimerRef.current);
     controller.updateComposer({ voiceStatus: 'listening', liveTranscript: '', voiceError: undefined });
 
     const req = mic.start();
@@ -335,11 +259,15 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     });
     if (token !== tokenRef.current) {
       stream?.getTracks().forEach((t) => t.stop());
-      if (activeStreamRef.current === null || activeStreamRef.current === stream) mic.stop();
       return;
     }
     if (!stream) {
-      startSimulatedDictation(token);
+      captureSessionIdRef.current = null;
+      controller.updateComposer({
+        voiceStatus: 'idle',
+        liveTranscript: '',
+        voiceError: 'Microphone access denied or unavailable.',
+      });
       return;
     }
     activeStreamRef.current = stream;
@@ -348,26 +276,27 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     captureRef.current = capture;
     try {
       await capture.start(stream);
-    } catch {
-      if (captureRef.current === capture) captureRef.current = null;
+    } catch (err) {
+      captureRef.current = null;
       void capture.dispose();
       stream.getTracks().forEach((t) => t.stop());
-      if (activeStreamRef.current === stream) activeStreamRef.current = null;
+      activeStreamRef.current = null;
       mic.stop();
-      if (token === tokenRef.current) startSimulatedDictation(token);
+      controller.updateComposer({
+        voiceStatus: 'idle',
+        liveTranscript: '',
+        voiceError: err instanceof Error ? err.message : 'Unable to start microphone capture.',
+      });
       return;
     }
     if (token !== tokenRef.current) {
-      if (captureRef.current === capture) captureRef.current = null;
       void capture.dispose();
       stream.getTracks().forEach((t) => t.stop());
-      if (activeStreamRef.current === stream) activeStreamRef.current = null;
       mic.stop();
       return;
     }
-    modeRef.current = 'live';
     ensureStt();
-    timersRef.current.partial = window.setInterval(() => {
+    partialTimerRef.current = window.setInterval(() => {
       const stt = sttRef.current;
       const cap = captureRef.current;
       if (stt?.status === 'ready' && cap) {
@@ -377,35 +306,13 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     }, PARTIAL_INTERVAL_MS);
   };
 
-  async function stopListening() {
-    const mode = modeRef.current;
-    modeRef.current = null;
+  const stopListening = async () => {
+    const token = tokenRef.current;
+    window.clearInterval(partialTimerRef.current);
     partialReqIdsRef.current.clear();
     activeStreamRef.current?.getTracks().forEach((t) => t.stop());
     activeStreamRef.current = null;
     mic.stop();
-    if (mode === 'pending') {
-      tokenRef.current += 1;
-      clearVoiceTimers();
-      captureSessionIdRef.current = null;
-      void captureRef.current?.dispose();
-      captureRef.current = null;
-      controller.updateComposer({ voiceStatus: 'idle', liveTranscript: '' });
-      return;
-    }
-    const token = tokenRef.current;
-    clearVoiceTimers();
-
-    if (mode === 'simulated') {
-      controller.updateComposer({ voiceStatus: 'transcribing' });
-      timersRef.current.finalize = window.setTimeout(() => {
-        if (token !== tokenRef.current || captureSessionIdRef.current !== sessionIdRef.current) return;
-        captureSessionIdRef.current = null;
-        const c = controller.getSnapshot().state.composer;
-        controller.updateComposer({ draft: joinText(c.draft, DEMO_DICTATION), liveTranscript: '', voiceStatus: 'idle' });
-      }, SIM_FINALIZE_MS);
-      return;
-    }
 
     const capture = captureRef.current;
     captureRef.current = null;
@@ -430,7 +337,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
       return;
     }
     pendingFinalRef.current = finalReqId;
-  }
+  };
 
   const toggleMic = () => {
     if (transcribing) return;
@@ -438,13 +345,12 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     else void startListening();
   };
 
-  const cancel = () => {
-    if (busy) {
+  const cancelVoiceOrDraft = () => {
+    if (voiceBusy) {
       tokenRef.current += 1;
+      window.clearInterval(partialTimerRef.current);
       partialReqIdsRef.current.clear();
-      clearVoiceTimers();
       pendingFinalRef.current = null;
-      modeRef.current = null;
       captureSessionIdRef.current = null;
       activeStreamRef.current?.getTracks().forEach((t) => t.stop());
       activeStreamRef.current = null;
@@ -459,29 +365,18 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
 
   const send = () => {
     const text = composer.draft.trim();
-    if (!session || !text || busy) return;
-    if (CARD_ANSWER_WORDS.test(text)) {
-      setSentHint(true);
-      window.clearTimeout(timersRef.current.hint);
-      timersRef.current.hint = window.setTimeout(() => setSentHint(false), HINT_MS);
-    }
-    const attachedFiles = composer.attachments.map((a) => {
-      const f = localFilesRef.current.get(a.id);
-      return f ? `${f.name} (${formatBytes(f.size)})` : `${a.name} (${a.sizeLabel})`;
-    });
-    const promptWithFiles = attachedFiles.length > 0 ? `${text}\n\n[Attached: ${attachedFiles.join(', ')}]` : text;
-    controller.sendPrompt(promptWithFiles);
-    for (const a of composer.attachments) {
-      localFilesRef.current.delete(a.id);
-      controller.removeAttachment(a.id);
-    }
+    if (!session || !text || voiceBusy || isRunning) return;
+    const attached = composer.attachments.map((a) => (a.path ? `@${a.path}` : a.name));
+    const fullPrompt = attached.length > 0 ? `${text}\n\nFiles: ${attached.join(', ')}` : text;
+    void controller.sendPrompt(fullPrompt);
+    for (const a of composer.attachments) controller.removeAttachment(a.id);
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (e.key === 'Escape' && (busy || composer.draft || composer.voiceError)) {
+    if (e.key === 'Escape' && (voiceBusy || composer.draft || composer.voiceError)) {
       e.preventDefault();
-      cancel();
+      cancelVoiceOrDraft();
       return;
     }
     if (e.key !== 'Enter' || e.shiftKey) return;
@@ -501,48 +396,37 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
     setOpen(null);
   }, []);
 
-  useEffect(() => {
-    if (modalOpen) setOpen(null);
-  }, [modalOpen]);
-
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
     for (const f of Array.from(e.target.files ?? [])) {
-      const id = `att-file-${f.name}-${f.size}-${f.lastModified}`;
-      localFilesRef.current.set(id, f);
       controller.addAttachment({
-        id,
+        id: `att-${f.name}-${f.size}-${f.lastModified}`,
         name: f.name,
-        kind: 'file',
         sizeLabel: formatBytes(f.size),
       });
     }
     e.target.value = '';
   };
 
-  const modelSpec = CLAUDE_MODELS.find((m) => m.id === (session?.model ?? orgConfig.defaultModel)) ?? CLAUDE_MODELS[0]!;
+  const activeProvider = vm.discovery.providers.find((p) => p.id === (session?.provider ?? vm.state.profile.defaultProvider));
+  const modelOptions = activeProvider?.models ?? [];
+  const activeModel = modelOptions.find((m) => m.id === session?.model) ?? { id: session?.model ?? 'default', label: session?.model ?? 'Default', contextWindow: 1_000_000 };
   const effortId = session?.thinkingEffort ?? 'medium';
   const effortIndex = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === effortId));
   const effortSpec = THINKING_EFFORTS[effortIndex] ?? THINKING_EFFORTS[2]!;
+  const modeSpec = PERMISSION_MODES.find((m) => m.id === (session?.permissionMode ?? 'acceptEdits')) ?? PERMISSION_MODES[1]!;
 
-  // Show custom MCP connectors here (PingOne is already a first-class tool above).
-  const customMcpServers = getCustomMcpServers(orgConfig);
-  const activeCustomMcp = session
-    ? customMcpServers.filter((s) => isMcpServerEnabledOnSession(session, s)).length
-    : 0;
-  const activeSelectableTools = session
-    ? BUILTIN_TOOLS.filter((t) =>
-        t.id === 'pingone'
-          ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
-          : session.allowedTools.includes(t.id),
-      ).length
-    : 0;
-  const activeToolsCount = activeSelectableTools + activeCustomMcp;
-
-  const inputValue = busy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
-  const placeholder = listening ? 'Listening...' : transcribing ? 'Transcribing...' : 'Ask anything...';
-  const showCardHint = sentHint || CARD_ANSWER_WORDS.test(composer.draft);
-  const attachedIds = new Set(composer.attachments.map((a) => a.id));
-  const canSend = Boolean(session) && !busy && composer.draft.trim().length > 0;
+  const inputValue = voiceBusy ? joinText(composer.draft, composer.liveTranscript) : composer.draft;
+  const placeholder = !session
+    ? 'Create or select an agent to begin…'
+    : listening
+      ? 'Listening…'
+      : transcribing
+        ? 'Transcribing locally…'
+        : isRunning
+          ? 'Agent is working…'
+          : `Message ${session.displayTitle || session.name}…`;
+  const attachedPaths = new Set(composer.attachments.map((a) => a.path || a.name));
+  const canSend = Boolean(session) && !voiceBusy && !isRunning && composer.draft.trim().length > 0;
 
   return (
     <VoiceBeam
@@ -554,7 +438,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
       stream={listening ? mic.stream : null}
       level={listening && mic.stream ? undefined : () => simLevelRef.current}
       motion={transcribing ? beamMotion : null}
-      active={busy || engaged}
+      active={voiceBusy || engaged}
       idle={listening ? 0.42 : transcribing ? 0.45 : engaged ? 0.14 : 0}
       reach={1.65}
       spread={1.2}
@@ -565,32 +449,24 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
       pixelDust={1.35}
       pixelMagnet={0.75}
       pixelExitTarget={micBtnRef.current}
+      onFocusCapture={() => setEngaged(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false);
+      }}
     >
-      <div
-        className="iv-composer"
-        data-voice={status}
-        onPointerEnter={() => setEngaged(true)}
-        onPointerLeave={() => setEngaged(false)}
-        onFocus={() => setEngaged(true)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEngaged(false);
-        }}
-      >
+      <div className="iv-composer">
         {composer.attachments.length > 0 && (
           <div className="iv-attachments">
             {composer.attachments.map((a) => (
               <span key={a.id} className="iv-attachment">
-                <span className="iv-att-name" title={a.name}>{a.name}</span>
+                <span className="iv-att-name">{a.path || a.name}</span>
                 <button
-                  type="button"
                   className="iv-att-remove"
+                  type="button"
                   aria-label={`Remove ${a.name}`}
-                  onClick={() => {
-                    localFilesRef.current.delete(a.id);
-                    controller.removeAttachment(a.id);
-                  }}
+                  onClick={() => controller.removeAttachment(a.id)}
                 >
-                  <CloseIcon size={10} />
+                  <CloseIcon size={11} />
                 </button>
               </span>
             ))}
@@ -598,67 +474,71 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
         )}
 
         <div className="iv-input-area">
-          {transcribing && (
+          {voiceBusy && (
             <span className="iv-input-orb" aria-hidden="true">
-              <ThinkingOrb state="composing" size={20} theme="dark" />
+              <ThinkingOrb
+                state={listening ? 'listening' : 'working'}
+                speed={listening ? 1.2 : 1.35}
+                dots={7}
+                size={20}
+                theme="dark"
+              />
             </span>
           )}
           <input
             className="iv-input"
             type="text"
+            aria-label="Message to active agent"
             placeholder={placeholder}
-            aria-label="Prompt or voice transcription"
             value={inputValue}
-            readOnly={busy}
+            disabled={!session}
+            readOnly={voiceBusy}
             onChange={(e) => controller.updateComposer({ draft: e.target.value })}
             onKeyDown={onInputKeyDown}
           />
         </div>
 
-        {composer.voiceError ? (
-          <div className="iv-hint is-error" role="status">{composer.voiceError}</div>
-        ) : showCardHint ? (
-          <div className="iv-hint" role="status">
-            Use the card buttons to approve, deny, or choose.
+        {composer.voiceError && (
+          <div className="iv-hint is-error" role="status">
+            {composer.voiceError}
           </div>
-        ) : null}
+        )}
 
         <div className="iv-controls">
           <div className="iv-left">
             <button
               className="iv-round iv-plus"
               type="button"
-              title="Attach"
-              aria-label="Attach file"
-              aria-haspopup="menu"
+              aria-label="Attach workspace file"
               aria-expanded={open?.id === 'attach'}
+              aria-haspopup="menu"
+              disabled={!session}
               onClick={togglePopover('attach')}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
               </svg>
             </button>
 
             <button
               className="iv-link-btn"
               type="button"
-              aria-haspopup="menu"
+              aria-label="Model"
               aria-expanded={open?.id === 'model'}
-              disabled={!session}
+              aria-haspopup="menu"
+              disabled={!session || modelOptions.length === 0}
               onClick={togglePopover('model')}
             >
-              <span>{shortModelLabel(modelSpec.label)}</span>
+              <span>{shortModelLabel(activeModel.label)}</span>
               <ChevronIcon />
             </button>
 
             <button
               className="iv-link-btn"
               type="button"
-              aria-haspopup="dialog"
-              aria-expanded={open?.id === 'effort'}
               aria-label={`Reasoning effort: ${effortSpec.label}`}
-              title={`Effort: ${effortSpec.label}`}
+              aria-expanded={open?.id === 'effort'}
+              aria-haspopup="dialog"
               disabled={!session}
               onClick={togglePopover('effort')}
             >
@@ -670,59 +550,68 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
             <button
               className="iv-link-btn"
               type="button"
+              aria-label={`Permission mode: ${modeSpec.shortLabel}`}
+              aria-expanded={open?.id === 'mode'}
               aria-haspopup="menu"
-              aria-expanded={open?.id === 'tools'}
               disabled={!session}
-              onClick={togglePopover('tools')}
+              onClick={togglePopover('mode')}
             >
-              <span>Tools{activeToolsCount > 0 ? ` · ${activeToolsCount}` : ''}</span>
+              <span>{modeSpec.shortLabel}</span>
               <ChevronIcon />
             </button>
           </div>
 
           <div className="iv-right">
-            {canSend && (
-              <button className="iv-send" type="button" aria-label="Send prompt" onClick={send}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <line x1="12" y1="19" x2="12" y2="5" />
-                  <polyline points="5 12 12 5 19 12" />
+            {isRunning && (
+              <button
+                className="iv-round iv-stop-btn"
+                type="button"
+                aria-label="Stop running agent"
+                title="Stop agent"
+                onClick={() => void controller.cancelSession(session?.id)}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="5" y="5" width="14" height="14" rx="2.5" />
                 </svg>
               </button>
             )}
-            <button
-              ref={micBtnRef}
-              className={`iv-round iv-voice-btn${listening ? ' is-live' : ''}`}
-              type="button"
-              id="micToggle"
-              aria-label={listening ? 'Stop listening' : transcribing ? 'Transcribing' : 'Start voice input'}
-              aria-pressed={listening}
-              disabled={transcribing}
-              onClick={toggleMic}
-            >
-              {busy ? (
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 2.5a3 3 0 0 0-3 3v6.5a3 3 0 0 0 6 0V5.5a3 3 0 0 0-3-3Z" />
-                  <path d="M18.5 10.5v1.5a6.5 6.5 0 0 1-13 0v-1.5" />
-                  <line x1="12" y1="18.5" x2="12" y2="21.5" />
-                </svg>
-              ) : (
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <line x1="6" y1="10" x2="6" y2="14" />
-                  <line x1="10" y1="6.5" x2="10" y2="17.5" />
-                  <line x1="14" y1="8.5" x2="14" y2="15.5" />
-                  <line x1="18" y1="10.5" x2="18" y2="13.5" />
-                </svg>
-              )}
-            </button>
-            {busy && (
-              <button
-                className="iv-round iv-voice-btn"
-                type="button"
-                id="cancelVoice"
-                aria-label="Cancel voice input"
-                onClick={cancel}
-              >
+
+            {voiceBusy && (
+              <button className="iv-round iv-voice-btn" type="button" aria-label="Cancel voice input" onClick={cancelVoiceOrDraft}>
                 <CloseIcon size={15} />
+              </button>
+            )}
+
+            {canSend ? (
+              <button className="iv-send" type="button" aria-label="Send message" onClick={send}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 19V5" />
+                  <path d="m5 12 7-7 7 7" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                ref={micBtnRef}
+                className={voiceBusy ? 'iv-round iv-voice-btn is-live' : 'iv-round iv-voice-btn'}
+                type="button"
+                aria-label={listening ? 'Stop voice input' : 'Start local voice input'}
+                aria-pressed={voiceBusy}
+                disabled={!session || transcribing}
+                onClick={toggleMic}
+              >
+                {voiceBusy ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <path d="M4 10v4" />
+                    <path d="M8 7v10" />
+                    <path d="M12 4v16" />
+                    <path d="M16 7v10" />
+                    <path d="M20 10v4" />
+                  </svg>
+                )}
               </button>
             )}
           </div>
@@ -731,147 +620,108 @@ export function CommandComposer({ onOpenSettings, modalOpen = false }: CommandCo
         <input ref={fileRef} type="file" multiple hidden onChange={onFilesPicked} />
 
         <PixelGridPopover
-          open={open !== null && (open.id === 'attach' || Boolean(session))}
+          open={open !== null}
           anchor={open?.anchor ?? null}
-          menuKey={open?.id ?? 'closed'}
-          label={open ? POPOVER_LABELS[open.id] : 'Menu'}
+          label={open ? POPOVER_LABELS[open.id] : ''}
           role={open?.id === 'effort' ? 'dialog' : 'menu'}
           className={open?.id === 'effort' ? 'iv-pop iv-pop-effort' : 'iv-pop'}
-          clearanceSelector=".iv-composer"
           onClose={closePopover}
         >
           {open?.id === 'attach' && (
             <>
-              {DEMO_ATTACHMENTS.map(({ attachment, title }) => {
-                const on = attachedIds.has(attachment.id);
+              <button
+                className="iv-pop-item"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  fileRef.current?.click();
+                  closePopover(false);
+                }}
+              >
+                <span className="pop-label">Pick file from disk…</span>
+              </button>
+              {workspaceFiles.length > 0 && <div className="iv-pop-sep" />}
+              {workspaceFiles.slice(0, 10).map((f) => {
+                const added = attachedPaths.has(f.path);
                 return (
                   <button
-                    key={attachment.id}
-                    type="button"
+                    key={f.path}
                     className="iv-pop-item"
-                    role="menuitemcheckbox"
-                    aria-checked={on}
-                    onClick={() => (on ? controller.removeAttachment(attachment.id) : controller.addAttachment(attachment))}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      if (!added) {
+                        controller.addAttachment({
+                          id: `ws-${f.path}`,
+                          name: f.path.split('/').pop() || f.path,
+                          path: f.path,
+                          sizeLabel: formatBytes(f.size),
+                        });
+                      }
+                      closePopover(false);
+                    }}
                   >
-                    <span className="pop-label">{title}</span>
-                    <span className="pop-right">{on ? <CheckIcon /> : null}</span>
+                    <span className="pop-label mono">{f.path}</span>
+                    <span className="pop-right">{added ? <CheckIcon /> : null}</span>
                   </button>
                 );
               })}
-              <div className="iv-pop-sep" />
-              <button
-                type="button"
-                className="iv-pop-item"
-                role="menuitem"
-                onClick={() => {
-                  closePopover(false);
-                  fileRef.current?.click();
-                }}
-              >
-                <span className="pop-label">Local file…</span>
-              </button>
             </>
           )}
 
-          {open?.id === 'model' && session && (
+          {open?.id === 'model' &&
+            session &&
+            modelOptions.map((m) => (
+              <button
+                key={m.id}
+                className="iv-pop-item"
+                type="button"
+                role="menuitemradio"
+                aria-checked={session.model === m.id}
+                onClick={() => {
+                  void controller.updateSession(session.id, { model: m.id });
+                  closePopover(true);
+                }}
+              >
+                <span className="pop-label">{m.label}</span>
+                <span className="pop-right">{session.model === m.id ? <CheckIcon /> : null}</span>
+              </button>
+            ))}
+
+          {open?.id === 'effort' && <ReasoningEffortControl compact />}
+
+          {open?.id === 'mode' && session && (
             <>
-              {CLAUDE_MODELS.map((m) => (
+              {PERMISSION_MODES.map((m) => (
                 <button
                   key={m.id}
-                  type="button"
                   className="iv-pop-item"
+                  type="button"
                   role="menuitemradio"
-                  aria-checked={m.id === session.model}
+                  aria-checked={session.permissionMode === m.id}
+                  title={m.description}
                   onClick={() => {
-                    controller.updateSessionModel(session.id, m.id);
+                    void controller.updateSession(session.id, { permissionMode: m.id });
                     closePopover(true);
                   }}
                 >
-                  <span className="pop-label">{shortModelLabel(m.label)}</span>
-                  <span className="pop-right">{m.id === session.model ? <CheckIcon /> : null}</span>
+                  <span className="pop-label">{m.label}</span>
+                  <span className="pop-right">{session.permissionMode === m.id ? <CheckIcon /> : null}</span>
                 </button>
               ))}
-            </>
-          )}
-
-          {open?.id === 'effort' && session && <ReasoningEffortControl compact />}
-
-          {open?.id === 'tools' && session && (
-            <>
-              {BUILTIN_TOOLS.map((t) => {
-                const on =
-                  t.id === 'pingone'
-                    ? session.allowedTools.includes('pingone') && session.enabledMcpServers.includes('mcp-pong-gate')
-                    : session.allowedTools.includes(t.id);
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className="iv-pop-item"
-                    role="menuitemcheckbox"
-                    aria-checked={on}
-                    onClick={() => {
-                      const nextOn = !on;
-                      if (session.allowedTools.includes(t.id) !== nextOn) {
-                        controller.toggleSessionTool(session.id, t.id);
-                      }
-                      if (t.id === 'pingone' && session.enabledMcpServers.includes('mcp-pong-gate') !== nextOn) {
-                        controller.toggleSessionMcpServer(session.id, 'mcp-pong-gate');
-                      }
-                    }}
-                  >
-                    <span className="pop-label">{t.label}</span>
-                    <span className="pop-right">
-                      <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                    </span>
-                  </button>
-                );
-              })}
-
-              {customMcpServers.length > 0 && (
-                <>
-                  <div className="iv-pop-sep" />
-                  {customMcpServers.map((s) => {
-                    const on = isMcpServerEnabledOnSession(session, s);
-                    const allowedInMode = on || canEnableMcpOnSession(session, s);
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className="iv-pop-item"
-                        role="menuitemcheckbox"
-                        aria-checked={on}
-                        disabled={!allowedInMode}
-                        title={allowedInMode ? s.endpointOrCommand : 'Enable Gate in Settings → Connectors for gated mode'}
-                        onClick={() => controller.toggleSessionMcpServer(session.id, s.id)}
-                      >
-                        <span className="pop-label">{s.name}</span>
-                        <span className="pop-right">
-                          {!allowedInMode ? (
-                            <span className="iv-pop-note">Gate req</span>
-                          ) : (
-                            <span className={on ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </>
-              )}
-
               {onOpenSettings && (
                 <>
                   <div className="iv-pop-sep" />
                   <button
-                    type="button"
                     className="iv-pop-item"
+                    type="button"
                     role="menuitem"
                     onClick={() => {
                       closePopover(false);
                       onOpenSettings('mcp');
                     }}
                   >
-                    <span className="pop-label">Connectors…</span>
+                    <span className="pop-label">Manage MCP servers…</span>
                   </button>
                 </>
               )}

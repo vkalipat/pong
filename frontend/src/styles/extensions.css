@@ -2403,7 +2403,7 @@ button.inline-chip:hover:not(:disabled) {
   animation: pongOrbRally 1.35s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
-.ciba-seal {
+.action-seal {
   position: relative;
   height: 52px;
   border-radius: 10px;
@@ -2413,7 +2413,7 @@ button.inline-chip:hover:not(:disabled) {
   overflow: hidden;
 }
 
-.ciba-seal-canvas {
+.action-seal-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2421,7 +2421,7 @@ button.inline-chip:hover:not(:disabled) {
   display: block;
 }
 
-.ciba-seal-hud {
+.action-seal-hud {
   position: relative;
   z-index: 2;
   display: flex;
@@ -2432,7 +2432,7 @@ button.inline-chip:hover:not(:disabled) {
   pointer-events: none;
 }
 
-.ciba-seal-meta {
+.action-seal-meta {
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -2440,14 +2440,14 @@ button.inline-chip:hover:not(:disabled) {
   overflow: hidden;
 }
 
-.ciba-seal-hash {
+.action-seal-hash {
   font-size: 11px;
   font-weight: 500;
   color: #f4f4f5;
   white-space: nowrap;
 }
 
-.ciba-seal-scope {
+.action-seal-scope {
   font-size: 11px;
   color: var(--ink-3);
   white-space: nowrap;
@@ -2455,7 +2455,7 @@ button.inline-chip:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
-.ciba-seal-badge {
+.action-seal-badge {
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.08em;
@@ -2463,17 +2463,17 @@ button.inline-chip:hover:not(:disabled) {
   border-radius: 4px;
   flex-shrink: 0;
 }
-.ciba-seal-badge.teal {
+.action-seal-badge.teal {
   color: #99f6e4;
   background: rgba(20, 184, 166, 0.18);
   border: 1px solid rgba(94, 234, 212, 0.38);
 }
-.ciba-seal-badge.ok {
+.action-seal-badge.ok {
   color: #bbf7d0;
   background: rgba(34, 197, 94, 0.18);
   border: 1px solid rgba(74, 222, 128, 0.4);
 }
-.ciba-seal-badge.err {
+.action-seal-badge.err {
   color: #fecdd3;
   background: rgba(244, 63, 94, 0.22);
   border: 1px solid rgba(251, 113, 133, 0.45);
@@ -2619,6 +2619,209 @@ button.inline-chip:hover:not(:disabled) {
   gap: 8px;
 }
 .ob-foot .compact-btn { height: 36px; padding: 0 16px; }
+
+/* ---------- Pong v2 workspace components ---------- */
+
+.empty-workspace-card {
+  margin: 28px auto;
+  max-width: 560px;
+  text-align: left;
+}
+
+.empty-workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.msg-code-block {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 9, 15, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+  color: #e2e8f0;
+}
+
+.msg-stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: #2dd4bf;
+  animation: pongStreamBlink 1s steps(2, start) infinite;
+}
+
+@keyframes pongStreamBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.18; }
+}
+
+.tool-trace-box {
+  margin-top: 8px;
+  border-radius: 10px;
+  background: rgba(8, 12, 19, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  overflow: hidden;
+}
+
+.tool-trace-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+.tool-trace-toggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.tool-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 11px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tool-trace-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  word-break: break-word;
+}
+
+.approval-summary {
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: #ffffff;
+}
+
+.approval-detail-box {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 9, 15, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pane-terminal-pty {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 170px);
+  min-height: 420px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: rgba(6, 10, 16, 0.88);
+  border-bottom: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+
+.xterm-host {
+  flex: 1 1 auto;
+  min-height: 320px;
+  width: 100%;
+  padding: 10px 12px;
+  background: rgba(5, 9, 14, 0.96);
+  overflow: hidden;
+}
+
+.xterm-host .xterm {
+  height: 100%;
+}
+
+.xterm-host .xterm-viewport {
+  background: transparent !important;
+}
+
+.modal-seg-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.modal-seg-tabs .compact-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border-color: transparent;
+  background: transparent;
+}
+.modal-seg-tabs .compact-btn.is-selected {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.resume-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.resume-session-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 12px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--ink-1);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.resume-session-row .set-mcp-id {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.resume-session-row .compact-btn {
+  flex-shrink: 0;
+}
+.resume-session-row:hover {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(94, 234, 212, 0.42);
+}
 
 /* ---------- Responsive + motion ---------- */
 

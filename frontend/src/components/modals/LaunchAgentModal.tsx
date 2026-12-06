@@ -1,215 +1,389 @@
-// Launch a new Pong agent with a unique landmark dither scene, avatar, model, and focused tools.
+// Launch a new local Pong agent (with repo picker, CLI engine, dynamic model, permission mode,
+// and optional git worktree isolation) OR import/resume an existing local CLI session.
 import { useMemo, useState, type FormEvent } from 'react';
 import { BotAvatar } from 'bot-avatars';
-import { useCockpit } from '../../lib/cockpitController';
+import { usePong } from '../../lib/pongController';
 import { allocateNextHalftoneIndex, getHalftoneByIndex } from '../../lib/halftoneAllocator';
 import { avatarTypeForSession } from '../../lib/agentAvatars';
-import { CLAUDE_MODELS } from '../../lib/orgConfig';
-import { BUILTIN_TOOLS, getCustomMcpServers } from '../../lib/toolRegistry';
-import type { ClaudeModelId } from '../../types/cockpit';
+import { PERMISSION_MODES } from '../../lib/pongCatalog';
+import type { PermissionMode, ProviderId, ResumableCliSession } from '../../types/pong';
 import { ModalFrame } from './SettingsModal';
 import { PixelSelect } from '../widgets/PixelGridPopover';
 import '../../styles/extensions.css';
 
-const MAX_NAME = 40;
-const CUSTOM_ENV_SENTINEL = '__custom_env__';
+const MAX_NAME = 48;
+const CUSTOM_PATH_SENTINEL = '__custom_path__';
 
 export interface LaunchAgentModalProps {
+  readonly presetProjectPath?: string;
+  readonly initialTab?: 'new' | 'resume';
   readonly onClose: () => void;
   readonly onCreated?: (sessionId: string) => void;
 }
 
-export function LaunchAgentModal({ onClose, onCreated }: LaunchAgentModalProps) {
-  const { controller, vm } = useCockpit();
-  const { orgConfig, sessions, slackWorkspace, backgroundAssignments } = vm.state;
+export function LaunchAgentModal({
+  presetProjectPath,
+  initialTab = 'new',
+  onClose,
+  onCreated,
+}: LaunchAgentModalProps) {
+  const { controller, vm } = usePong();
+  const { profile, projects, sessions } = vm.state;
+  const { providers, discoveredProjects, resumableSessions, homeDir } = vm.discovery;
 
-  const nextScene = getHalftoneByIndex(allocateNextHalftoneIndex(Object.values(backgroundAssignments)));
-  const customConnectors = getCustomMcpServers(orgConfig);
-  const envPresets = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const candidate of [orgConfig.pingOneSandboxEnv, orgConfig.pingOneHomeEnv, ...sessions.map((s) => s.environment)]) {
-      const clean = candidate?.trim();
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
-        list.push(clean);
-      }
+  const [modeTab, setModeTab] = useState<'new' | 'resume'>(initialTab);
+  const [resumeQuery, setResumeQuery] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const allProjects = useMemo(() => {
+    const map = new Map<string, { path: string; name: string; branch?: string; isGitRepo: boolean }>();
+    for (const p of [...projects, ...discoveredProjects]) {
+      if (!map.has(p.path)) map.set(p.path, p);
     }
-    return list;
-  }, [orgConfig.pingOneSandboxEnv, orgConfig.pingOneHomeEnv, sessions]);
+    return [...map.values()];
+  }, [projects, discoveredProjects]);
+
+  const initialCwd = presetProjectPath || projects[0]?.path || allProjects[0]?.path || homeDir;
+  const initialProvider: ProviderId =
+    providers.find((p) => p.id === profile.defaultProvider && p.available)?.id ??
+    providers.find((p) => p.available)?.id ??
+    'claude';
 
   const [name, setName] = useState('');
-  const [model, setModel] = useState<ClaudeModelId>(orgConfig.defaultModel);
-  const [environment, setEnvironment] = useState(orgConfig.pingOneSandboxEnv || envPresets[0] || 'bank-demo');
-  const [customEnvMode, setCustomEnvMode] = useState(false);
-  const [selectedTools, setSelectedTools] = useState<string[]>(['pingone', 'terminal']);
-  const [selectedMcps, setSelectedMcps] = useState<string[]>(() =>
-    customConnectors.filter((c) => c.enabled).map((c) => c.id),
-  );
+  const [cwd, setCwd] = useState(initialCwd);
+  const [customPathMode, setCustomPathMode] = useState(!allProjects.some((p) => p.path === initialCwd));
+  const [provider, setProvider] = useState<ProviderId>(initialProvider);
+  const activeProv = providers.find((p) => p.id === provider);
+  const [model, setModel] = useState(activeProv?.models[0]?.id || profile.defaultModel);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(profile.defaultPermissionMode);
+  const [isolateWorktree, setIsolateWorktree] = useState(false);
+  const [branchName, setBranchName] = useState('');
 
-  const toggleTool = (id: string) => {
-    setSelectedTools((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));
+  const nextScene = getHalftoneByIndex(allocateNextHalftoneIndex(sessions.map((s) => s.backgroundIndex)));
+  const selectedProj = allProjects.find((p) => p.path === cwd);
+
+  const onChangeProvider = (next: ProviderId) => {
+    setProvider(next);
+    const info = providers.find((p) => p.id === next);
+    if (info?.models[0]) setModel(info.models[0].id);
   };
 
-  const toggleMcp = (id: string) => {
-    setSelectedMcps((prev) => (prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]));
+  const onPickFolder = async () => {
+    setError(null);
+    try {
+      const picked = await controller.pickProjectFolder();
+      if (picked) {
+        setCwd(picked.path);
+        setCustomPathMode(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Folder picker unavailable in browser.');
+    }
   };
 
-  const submit = (e: FormEvent) => {
+  const submitNew = async (e: FormEvent) => {
     e.preventDefault();
-    const custom = name.trim();
-    const enabledMcps = [
-      ...(selectedTools.includes('pingone') ? ['mcp-pong-gate'] : []),
-      ...selectedMcps,
-    ];
-    const created = controller.createAgent({
-      name: custom || nextScene.title,
-      displayTitle: custom || nextScene.title,
-      crewTemplate: 'custom',
-      model,
-      environment: environment.trim() || undefined,
-      allowedTools: selectedTools,
-      enabledMcpServers: enabledMcps,
-      slackChannels: slackWorkspace.defaultChannels.length ? slackWorkspace.defaultChannels : ['#pong-demo'],
-    });
-    onCreated?.(created.id);
-    onClose();
+    if (!cwd.trim()) {
+      setError('Choose a project folder or working directory.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const created = await controller.createSession({
+        cwd: cwd.trim(),
+        name: name.trim() || selectedProj?.name || cwd.split('/').pop() || 'Agent',
+        displayTitle: name.trim() || undefined,
+        provider,
+        model,
+        permissionMode,
+        isolateWorktree: Boolean(isolateWorktree && selectedProj?.isGitRepo),
+        branchName: branchName.trim() || undefined,
+      });
+      if (created) {
+        onCreated?.(created.id);
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create agent.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const envOptions = [
-    ...envPresets.map((env) => ({ value: env, label: env })),
-    { value: CUSTOM_ENV_SENTINEL, label: 'Custom environment…' },
+  const handleResume = async (cli: ResumableCliSession) => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const created = await controller.importCliSession(cli);
+      if (created) {
+        onCreated?.(created.id);
+        onClose();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to resume session.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const filteredResumable = useMemo(() => {
+    const q = resumeQuery.trim().toLowerCase();
+    if (!q) return resumableSessions;
+    return resumableSessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.projectName.toLowerCase().includes(q) ||
+        s.provider.toLowerCase().includes(q) ||
+        s.preview.toLowerCase().includes(q),
+    );
+  }, [resumableSessions, resumeQuery]);
+
+  const projectOptions = [
+    ...allProjects.map((p) => ({
+      value: p.path,
+      label: p.branch ? `${p.name} (${p.branch})` : p.name,
+    })),
+    { value: CUSTOM_PATH_SENTINEL, label: 'Custom folder path…' },
   ];
 
+  const isMacDesktop = Boolean(typeof window !== 'undefined' && window.pongDesktop?.isDesktop);
+
   return (
-    <ModalFrame title="New Agent" onClose={onClose}>
-      <form className="modal-form" onSubmit={submit}>
-        <div className="field-grid">
-          <label className="field">
-            <span className="field-label">Name</span>
-            <input
-              className="field-input"
-              value={name}
-              maxLength={MAX_NAME}
-              placeholder={nextScene.title}
-              autoFocus
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          <div className="field">
-            <span className="field-label">Model</span>
-            <PixelSelect
-              label="Model"
-              value={model}
-              options={CLAUDE_MODELS.map((m) => ({ value: m.id, label: m.label }))}
-              onChange={(next) => setModel(next)}
-            />
+    <ModalFrame
+      title={modeTab === 'new' ? 'New Agent' : 'Resume Local CLI Session'}
+      onClose={onClose}
+      headerActions={
+        <div className="modal-seg-tabs" role="tablist" aria-label="Launch mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modeTab === 'new'}
+            className={`compact-btn${modeTab === 'new' ? ' is-selected' : ''}`}
+            onClick={() => setModeTab('new')}
+          >
+            New
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={modeTab === 'resume'}
+            className={`compact-btn${modeTab === 'resume' ? ' is-selected' : ''}`}
+            onClick={() => setModeTab('resume')}
+          >
+            Resume ({resumableSessions.length})
+          </button>
+        </div>
+      }
+    >
+      {modeTab === 'new' ? (
+        <form className="modal-form" onSubmit={(e) => void submitNew(e)}>
+          <div className="field-grid">
+            <label className="field">
+              <span className="field-label">Name</span>
+              <input
+                className="field-input"
+                value={name}
+                maxLength={MAX_NAME}
+                placeholder={selectedProj?.name || nextScene.title}
+                autoFocus
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+
+            <div className="field">
+              <span className="field-label">Project Folder</span>
+              {customPathMode ? (
+                <div className="custom-select-row">
+                  <input
+                    className="field-input mono"
+                    aria-label="Project folder path"
+                    placeholder="~/Projects/my-app"
+                    value={cwd}
+                    onChange={(e) => setCwd(e.target.value)}
+                  />
+                  {allProjects.length > 0 && (
+                    <button
+                      type="button"
+                      className="custom-select-back"
+                      onClick={() => {
+                        setCustomPathMode(false);
+                        setCwd(allProjects[0]!.path);
+                      }}
+                    >
+                      List
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="custom-select-row">
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <PixelSelect
+                      label="Project Folder"
+                      className="field-input mono"
+                      value={allProjects.some((p) => p.path === cwd) ? cwd : CUSTOM_PATH_SENTINEL}
+                      options={projectOptions}
+                      onChange={(next) => {
+                        if (next === CUSTOM_PATH_SENTINEL) {
+                          setCustomPathMode(true);
+                        } else {
+                          setCwd(next);
+                        }
+                      }}
+                    />
+                  </div>
+                  {isMacDesktop && (
+                    <button type="button" className="custom-select-back" onClick={() => void onPickFolder()}>
+                      Browse
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <span className="field-label">Engine</span>
+              <PixelSelect
+                label="Engine"
+                value={provider}
+                options={providers.map((p) => ({
+                  value: p.id,
+                  label: p.available ? p.label : `${p.label} (not installed)`,
+                }))}
+                onChange={onChangeProvider}
+              />
+            </div>
+
+            <div className="field">
+              <span className="field-label">Model</span>
+              <PixelSelect
+                label="Model"
+                value={model}
+                options={(activeProv?.models ?? [{ id: model, label: model, contextWindow: 1_000_000 }]).map((m) => ({
+                  value: m.id,
+                  label: m.label,
+                }))}
+                onChange={setModel}
+              />
+            </div>
+
+            <div className="field">
+              <span className="field-label">Permissions</span>
+              <PixelSelect
+                label="Permissions"
+                value={permissionMode}
+                options={PERMISSION_MODES.map((m) => ({ value: m.id, label: m.label }))}
+                onChange={setPermissionMode}
+              />
+            </div>
           </div>
-          <div className="field">
-            <span className="field-label">Environment</span>
-            {customEnvMode ? (
-              <div className="custom-select-row">
-                <input
-                  className="field-input mono"
-                  aria-label="Custom environment"
-                  placeholder="sandbox-env"
-                  value={environment}
-                  onChange={(e) => setEnvironment(e.target.value)}
-                />
+
+          {selectedProj?.isGitRepo && (
+            <div className="set-group">
+              <div className="set-row">
+                <div>
+                  <div className="set-row-label">Isolate in git worktree</div>
+                  <div className="card-meta">Creates a dedicated branch &amp; working copy so parallel agents never collide.</div>
+                </div>
                 <button
                   type="button"
-                  className="custom-select-back"
-                  title="Choose from saved environments"
-                  onClick={() => {
-                    setCustomEnvMode(false);
-                    if (!envPresets.includes(environment) && envPresets[0]) {
-                      setEnvironment(envPresets[0]);
-                    }
-                  }}
+                  role="switch"
+                  aria-checked={isolateWorktree}
+                  aria-label="Isolate in git worktree"
+                  className="set-switch-hit"
+                  onClick={() => setIsolateWorktree((v) => !v)}
                 >
-                  List
+                  <span className={isolateWorktree ? 'iv-switch on' : 'iv-switch'} aria-hidden="true" />
                 </button>
               </div>
-            ) : (
-              <PixelSelect
-                label="Environment"
-                className="field-input mono"
-                value={envPresets.includes(environment) ? environment : (envPresets[0] ?? CUSTOM_ENV_SENTINEL)}
-                options={envOptions}
-                onChange={(next) => {
-                  if (next === CUSTOM_ENV_SENTINEL) {
-                    setCustomEnvMode(true);
-                    setEnvironment('');
-                  } else {
-                    setEnvironment(next);
-                  }
-                }}
-              />
-            )}
-          </div>
-        </div>
+              {isolateWorktree && (
+                <label className="set-row">
+                  <span className="set-row-label">Branch name</span>
+                  <input
+                    className="set-input mono"
+                    placeholder="pong/feature-branch (auto if blank)"
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+          )}
 
-        <div className="field">
-          <span className="field-label">Tools</span>
-          <div className="tool-toggle-grid">
-            {BUILTIN_TOOLS.map((t) => {
-              const on = selectedTools.includes(t.id);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tool-toggle-btn${on ? ' on' : ''}`}
-                  aria-pressed={on}
-                  onClick={() => toggleTool(t.id)}
-                >
-                  <span>{t.label}</span>
-                  <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
-                </button>
-              );
-            })}
-            {customConnectors.map((m) => {
-              const on = selectedMcps.includes(m.id);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`tool-toggle-btn${on ? ' on' : ''}`}
-                  aria-pressed={on}
-                  onClick={() => toggleMcp(m.id)}
-                >
-                  <span>{m.name}</span>
-                  <span className="tool-toggle-mark" aria-hidden="true">{on ? '✓' : '+'}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="preview-strip">
-          <img className="scene-thumbnail" src={nextScene.src} alt={nextScene.description} />
-          <div className="preview-facts">
-            <div className="preview-avatar-row">
-              <BotAvatar
-                type={avatarTypeForSession({ id: 'preview', backgroundIndex: nextScene.index })}
-                state="default"
-                color={nextScene.horizonHex}
-                shading="plastic"
-                size={36}
-                theme="dark"
-              />
-              <div>
-                <div className="field-label">Scene</div>
-                <div className="strong">{nextScene.title}</div>
+          <div className="preview-strip">
+            <img className="scene-thumbnail" src={nextScene.src} alt={nextScene.description} />
+            <div className="preview-facts">
+              <div className="preview-avatar-row">
+                <BotAvatar
+                  type={avatarTypeForSession({ id: 'preview', backgroundIndex: nextScene.index })}
+                  state="default"
+                  color={nextScene.horizonHex}
+                  shading="plastic"
+                  size={36}
+                  theme="dark"
+                />
+                <div>
+                  <div className="field-label">Workspace Scene</div>
+                  <div className="strong">{nextScene.title}</div>
+                  <div className="card-meta mono">{cwd}</div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div className="modal-actions">
-          <button className="compact-btn" type="button" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" type="submit">Create</button>
+          {error && <div className="set-note err">{error}</div>}
+
+          <div className="modal-actions">
+            <button className="compact-btn" type="button" onClick={onClose}>Cancel</button>
+            <button className="btn-primary" type="submit" disabled={submitting || !activeProv?.available}>
+              {submitting ? 'Creating…' : 'Create'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="modal-form">
+          <input
+            className="field-input"
+            placeholder="Filter Claude or Codex sessions on this Mac…"
+            value={resumeQuery}
+            onChange={(e) => setResumeQuery(e.target.value)}
+            autoFocus
+          />
+
+          <div className="resume-session-list">
+            {filteredResumable.map((s) => (
+              <div key={`${s.provider}-${s.cliSessionId}`} className="resume-session-row">
+                <div className="set-mcp-id">
+                  <div className="set-conn-title">
+                    <span className="set-tag mono">{s.provider}</span>
+                    <span className="strong">{s.projectName}</span>
+                    <span className="card-meta mono">{new Date(s.updatedAt).toLocaleDateString()}</span>
+                  </div>
+                  <span className="set-mcp-end">{s.preview}</span>
+                </div>
+                <button
+                  className="compact-btn"
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleResume(s)}
+                >
+                  Resume
+                </button>
+              </div>
+            ))}
+            {filteredResumable.length === 0 && (
+              <div className="empty-note">No matching local CLI sessions found.</div>
+            )}
+          </div>
+
+          {error && <div className="set-note err">{error}</div>}
+
+          <div className="modal-actions">
+            <button className="compact-btn" type="button" onClick={onClose}>Close</button>
+          </div>
         </div>
-      </form>
+      )}
     </ModalFrame>
   );
 }

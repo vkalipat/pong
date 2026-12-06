@@ -1,10 +1,10 @@
 // Pong reasoning-effort slider with pixel-matrix track fill, glowing brain thumb,
 // and Recommended notch. Supports compact mode when mounted inside the chatbar Effort popover.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { useCockpit } from '../../lib/cockpitController';
+import { usePong } from '../../lib/pongController';
 import { cancelPendingHaptic, triggerEffortHaptic } from '../../lib/haptics';
-import { THINKING_EFFORTS } from '../../lib/orgConfig';
-import type { ThinkingEffort } from '../../types/cockpit';
+import { THINKING_EFFORTS } from '../../lib/pongCatalog';
+import type { ThinkingEffort } from '../../types/pong';
 
 const RECOMMENDED: ThinkingEffort = 'medium';
 const LEVELS = THINKING_EFFORTS.length;
@@ -102,7 +102,7 @@ export interface ReasoningEffortControlProps {
 }
 
 export function ReasoningEffortControl({ compact = false }: ReasoningEffortControlProps) {
-  const { controller, vm } = useCockpit();
+  const { controller, vm } = usePong();
   const session = vm.activeSession;
   const effort: ThinkingEffort = session?.thinkingEffort ?? RECOMMENDED;
   const level = Math.max(0, THINKING_EFFORTS.findIndex((e) => e.id === effort));
@@ -291,7 +291,7 @@ export function ReasoningEffortControl({ compact = false }: ReasoningEffortContr
     setMorphed(true);
     setDetentTick((n) => n + 1);
     triggerEffortHaptic(clamped);
-    controller.updateSessionThinking(session.id, target.id);
+    void controller.updateSession(session.id, { thinkingEffort: target.id });
     burst(clamped);
   };
 

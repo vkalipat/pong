@@ -4,7 +4,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { app, BrowserWindow, ipcMain, Menu, protocol, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, systemPreferences } = require('electron');
+const { startPongDaemon } = require('../daemon/server.cjs');
 const {
   APP_ORIGIN,
   APP_SCHEME,
@@ -29,7 +30,7 @@ const DESKTOP_CSP = [
   "font-src 'self' pong: https://fonts.gstatic.com data:",
   "img-src 'self' pong: data: blob:",
   "connect-src 'self' pong: https: http://127.0.0.1:* http://localhost:*",
-  "frame-src https:",
+  "frame-src http://127.0.0.1:* http://localhost:* https:",
   "object-src 'none'",
   "base-uri 'self'",
 ].join('; ');
@@ -49,6 +50,20 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow = null;
 let nativeHaptics = null;
+let daemonHandle = null;
+
+function registerDaemonInfoIpc() {
+  ipcMain.on('pong:daemon-info', (event) => {
+    const senderUrl = event.senderFrame?.url || event.sender?.getURL() || '';
+    if (!isAllowedNavigationUrl(senderUrl, DEV_ORIGIN)) {
+      event.returnValue = { url: '', token: '' };
+      return;
+    }
+    event.returnValue = daemonHandle
+      ? { url: daemonHandle.url, token: daemonHandle.token }
+      : { url: '', token: '' };
+  });
+}
 
 function loadNativeHaptics() {
   if (process.platform !== 'darwin') return null;
@@ -327,10 +342,20 @@ if (!gotLock) {
     mainWindow.focus();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     app.setName('Pong');
+    daemonHandle = await startPongDaemon({
+      pickFolder: async () => {
+        const res = await dialog.showOpenDialog(mainWindow || undefined, {
+          properties: ['openDirectory'],
+          title: 'Add Project Folder',
+        });
+        return res.canceled ? null : (res.filePaths[0] || null);
+      },
+    });
     registerAppProtocol();
     configurePermissions();
+    registerDaemonInfoIpc();
     registerHapticsIpc();
     buildAppMenu();
     createMainWindow();
@@ -340,6 +365,14 @@ if (!gotLock) {
         createMainWindow();
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    if (daemonHandle) {
+      const handle = daemonHandle;
+      daemonHandle = null;
+      void handle.close();
+    }
   });
 
   app.on('window-all-closed', () => {

@@ -6,7 +6,7 @@ export interface PongLogoProps {
   readonly className?: string;
 }
 
-/** Pong mark on a transparent background: twin PingOne Gate paddles framing a kinetic teal rally orb. */
+/** Pong mark on a transparent background: twin paddles framing a kinetic teal rally orb. */
 export function PongLogo({ size = 24, active = false, className }: PongLogoProps) {
   const uid = useId();
   const padId = `${uid}-pad`;

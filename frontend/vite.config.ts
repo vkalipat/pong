@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const require = createRequire(import.meta.url);
 
 const ORT_FILES = [
   'ort-wasm-simd-threaded.asyncify.mjs',
@@ -35,8 +38,46 @@ function bundleLocalOrtWasm(): Plugin {
   };
 }
 
+/** Starts pongd in dev mode and injects its loopback URL & per-launch token into the localhost page. */
+function pongLocalDaemonDev(): Plugin {
+  let daemon: { url: string; token: string; close: () => Promise<void> } | null = null;
+  let starting: Promise<{ url: string; token: string; close: () => Promise<void> }> | null = null;
+
+  const ensureDaemon = async () => {
+    if (daemon) return daemon;
+    if (!starting) {
+      const { startPongDaemon } = require('./daemon/server.cjs');
+      starting = startPongDaemon({ port: 0 }).then((d: { url: string; token: string; close: () => Promise<void> }) => {
+        daemon = d;
+        return d;
+      });
+    }
+    return starting;
+  };
+
+  return {
+    name: 'pong-local-daemon-dev',
+    apply: 'serve',
+    configureServer(server) {
+      void ensureDaemon();
+      server.httpServer?.once('close', () => {
+        if (daemon) {
+          const d = daemon;
+          daemon = null;
+          void d.close();
+        }
+      });
+    },
+    async transformIndexHtml(html) {
+      const d = await ensureDaemon();
+      const script = `<script>window.__PONG_DEV_DAEMON__=${JSON.stringify({ url: d.url, token: d.token })};</script>`;
+      return html.replace('</head>', `${script}</head>`);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), bundleLocalOrtWasm()],
+  plugins: [react(), bundleLocalOrtWasm(), pongLocalDaemonDev()],
   server: {
     host: '127.0.0.1',
     port: 5173,

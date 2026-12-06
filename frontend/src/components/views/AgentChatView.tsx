@@ -1,28 +1,13 @@
-// Active agent chat stream: conversation messages, inline PingOne Gate approval cards with
-// interactive scoped controls, and the adaptive bottom ThinkingOrb harness ticker.
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+// Active agent conversation stream: full scrollable history with code formatting, live streaming
+// deltas, collapsible tool-call trace, interactive mid-turn Tool Approval cards, and clean empty state.
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Liquid } from 'liquid-gooey';
 import { ThinkingOrb } from 'thinking-orbs';
-import { useCockpit } from '../../lib/cockpitController';
+import { usePong } from '../../lib/pongController';
 import { orbPropsForSession } from '../../lib/agentAvatars';
-import { CibaSealStrip } from '../widgets';
-import type { AskCard, DangerFlagKind, DecisionCard, StepUpCard } from '../../types/cockpit';
+import { ActionSealStrip } from '../widgets';
+import type { ApprovalCard } from '../../types/pong';
 import '../../styles/extensions.css';
-
-const DANGER_LABELS: Readonly<Record<DangerFlagKind, string>> = {
-  'weaker-sign-on-rule': 'Weakens a sign-on rule',
-  'new-worker-application': 'Creates a worker application',
-  'role-assignment': 'Changes admin role assignment',
-  secret: 'Reads or rotates a secret',
-  webhook: 'Modifies a webhook target',
-  'identity-provider': 'Modifies an identity provider',
-};
-
-const ShieldIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-  </svg>
-);
 
 const AlertIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -38,74 +23,39 @@ const CheckIcon = ({ color }: { color: string }) => (
   </svg>
 );
 
-function formatRemaining(ms: number): string {
-  const total = Math.min(300, Math.max(0, Math.floor(ms / 1000)));
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-}
-
-/** Latest expiry timestamp (ms) among stored pending step-up cards, or null if none exist. */
-export function maxPendingStepUpExpiry(cards: readonly DecisionCard[]): number | null {
-  let maxExp: number | null = null;
-  for (const c of cards) {
-    if (c.kind === 'step-up' && c.status === 'pending') {
-      const exp = Date.parse(c.expiresAt);
-      if (Number.isFinite(exp) && (maxExp === null || exp > maxExp)) maxExp = exp;
-    }
-  }
-  return maxExp;
-}
-
-/** Wall clock that ticks once a second while `untilMs` is in the future, stopping cleanly on expiry. */
-export function useLiveClock(untilMs: number | null): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (untilMs === null) return;
-    const current = Date.now();
-    setNow(current);
-    if (current >= untilMs) return;
-    const t = window.setInterval(() => {
-      const tick = Date.now();
-      setNow(tick);
-      if (tick >= untilMs) window.clearInterval(t);
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [untilMs]);
-  return now;
-}
-
-/** Returns true when a card is still actionable (non-expired pending step-up, or pending ask). */
-export function isCardActionablyPending(card: DecisionCard, now: number): boolean {
-  if (card.status !== 'pending') return false;
-  if (card.kind === 'step-up') return Date.parse(card.expiresAt) > now;
-  return true;
-}
-
-export function sortDecisionCards(cards: readonly DecisionCard[], activeSessionId: string): DecisionCard[] {
-  const rank = (c: DecisionCard) =>
-    (c.status === 'pending' ? 0 : 4) +
-    (c.sessionId === activeSessionId ? 0 : 2) +
-    (c.kind === 'step-up' ? 0 : 1);
-  return [...cards].sort((a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt));
+/** Minimal, safe formatter rendering fenced ```code``` blocks cleanly alongside readable prose. */
+function FormattedMessageText({ text, streaming }: { readonly text: string; readonly streaming?: boolean }) {
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="message-text">
+      {parts.map((part, idx) => {
+        if (part.startsWith('```') && part.endsWith('```')) {
+          const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\n/, '');
+          return (
+            <pre key={idx} className="msg-code-block mono">
+              <code>{inner}</code>
+            </pre>
+          );
+        }
+        return part ? <span key={idx}>{part}</span> : null;
+      })}
+      {streaming && <span className="msg-stream-cursor" aria-hidden="true" />}
+    </div>
+  );
 }
 
 export function AgentStatusTicker() {
-  const { vm } = useCockpit();
+  const { vm } = usePong();
   const session = vm.activeSession;
-  const activeRun = session ? vm.telemetry.activeRuns[session.id] : undefined;
-  const orb = orbPropsForSession(session, activeRun, vm.state.composer.voiceStatus);
+  const activeRun = session ? vm.activeRuns[session.id] : undefined;
+  const orb = orbPropsForSession(session, activeRun, vm.composer.voiceStatus);
   if (!orb.visible) return null;
 
   return (
     <div className="chat-ticker-bar">
       <div className="chat-thinking-ticker" aria-live="polite">
         <span className="chat-thinking-orb" aria-hidden="true">
-          <ThinkingOrb
-            state={orb.state}
-            speed={orb.speed}
-            dots={orb.dots}
-            size={20}
-            theme="dark"
-          />
+          <ThinkingOrb state={orb.state} speed={orb.speed} dots={orb.dots} size={20} theme="dark" />
         </span>
         <span className="chat-thinking-label">{orb.label}</span>
       </div>
@@ -115,18 +65,20 @@ export function AgentStatusTicker() {
 
 export interface AgentChatViewProps {
   readonly isVisible?: boolean;
+  readonly onOpenLaunchAgent?: (presetProjectPath?: string, initialTab?: 'new' | 'resume') => void;
+  readonly onOpenOnboarding?: () => void;
 }
 
-export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
-  const { controller, vm } = useCockpit();
+export function AgentChatView({ isVisible = true, onOpenLaunchAgent, onOpenOnboarding }: AgentChatViewProps) {
+  const { controller, vm } = usePong();
   const session = vm.activeSession;
-  // Scope chat cards strictly to the active session; cross-session approvals live in Overview.
-  const sessionCards = session
-    ? vm.state.cards.filter((c) => c.sessionId === session.id)
-    : [];
-  const cards = sortDecisionCards(sessionCards, vm.state.activeSessionId);
-  const now = useLiveClock(maxPendingStepUpExpiry(cards));
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [showTools, setShowTools] = useState(false);
+
+  const sessionApprovals = session
+    ? vm.state.approvals.filter((a) => a.sessionId === session.id)
+    : [];
+  const pendingApprovals = sessionApprovals.filter((a) => a.status === 'pending');
 
   const run = async (key: string, action: () => Promise<unknown>) => {
     if (busy.has(key)) return;
@@ -142,216 +94,165 @@ export function AgentChatView({ isVisible = true }: AgentChatViewProps) {
     }
   };
 
-  const bypass = vm.telemetry.bypassResults;
-  const recentMessages = session ? session.messages.slice(-8) : [];
-  const lastMessageId = recentMessages[recentMessages.length - 1]?.id ?? null;
-  const lastMsgRef = useRef<HTMLDivElement>(null);
-  const prevMsgRef = useRef<{ sessionId: string | null; msgId: string | null }>({
-    sessionId: session?.id ?? null,
-    msgId: lastMessageId,
-  });
+  const messages = session?.messages ?? [];
+  const lastMessageId = messages[messages.length - 1]?.id ?? null;
+  const lastMsgLen = messages[messages.length - 1]?.text.length ?? 0;
+  const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Scroll only when a new message is appended to the same active session while Chat is visible.
   useEffect(() => {
-    const prev = prevMsgRef.current;
-    const curSessionId = session?.id ?? null;
-    if (
-      isVisible &&
-      curSessionId !== null &&
-      prev.sessionId === curSessionId &&
-      prev.msgId !== null &&
-      lastMessageId !== null &&
-      lastMessageId !== prev.msgId
-    ) {
-      lastMsgRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (isVisible && lastMessageId) {
+      bottomRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
     }
-    prevMsgRef.current = { sessionId: curSessionId, msgId: lastMessageId };
-  }, [session?.id, lastMessageId, isVisible]);
+  }, [session?.id, lastMessageId, lastMsgLen, isVisible]);
+
+  if (vm.daemonError) {
+    return (
+      <div className="conversation">
+        <div className="needs-card empty-workspace-card">
+          <h3 className="card-title">Local Pong Daemon Offline</h3>
+          <p className="muted">{vm.daemonError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    const installedCount = vm.discovery.providers.filter((p) => p.available).length;
+    const repoCount = vm.discovery.discoveredProjects.length;
+    return (
+      <div className="conversation">
+        <div className="needs-card empty-workspace-card">
+          <h3 className="card-title">Ready for your local agents</h3>
+          <p className="muted">
+            Detected {installedCount} local {installedCount === 1 ? 'CLI engine' : 'CLI engines'} and {repoCount}{' '}
+            {repoCount === 1 ? 'repository' : 'repositories'} on this Mac. Start a new agent in any folder or resume an existing session.
+          </p>
+          <div className="empty-workspace-actions">
+            {onOpenLaunchAgent && (
+              <>
+                <button className="btn-primary" type="button" onClick={() => onOpenLaunchAgent(undefined, 'new')}>
+                  New Agent
+                </button>
+                <button className="compact-btn" type="button" onClick={() => onOpenLaunchAgent(undefined, 'resume')}>
+                  Resume CLI Session
+                </button>
+              </>
+            )}
+            {onOpenOnboarding && (
+              <button className="compact-btn" type="button" onClick={onOpenOnboarding}>
+                Workspace Setup
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="conversation">
       <h2 className="sr-only">Agent conversation</h2>
 
-      {vm.telemetry.lastNotice && (
+      {vm.lastNotice && (
         <div className="tool-row" role="status">
           <div className="tool-row-left">
             <CheckIcon color="#4ade80" />
-            <span className="tool-row-text">{vm.telemetry.lastNotice}</span>
+            <span className="tool-row-text">{vm.lastNotice}</span>
           </div>
         </div>
       )}
 
-      {recentMessages.length > 0 && (
-        <div className="message-list" aria-label="Session messages">
-          {recentMessages.map((m, idx) => (
-            <div
-              key={m.id}
-              ref={idx === recentMessages.length - 1 ? lastMsgRef : undefined}
-              className={`message-row ${m.role}`}
-            >
-              <div className="message-meta">
-                <span className="message-author">{m.author}</span>
-                {m.slackMeta && <span className="inline-chip mono">{m.slackMeta.channel}</span>}
-                <span className="message-time">{new Date(m.timestamp).toLocaleTimeString()}</span>
-              </div>
-              <div className="message-text">{m.cleanText ?? m.text}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {cards.map((card) =>
-        card.kind === 'step-up' ? (
-          <StepUpApprovalCard
-            key={card.id}
-            card={card}
-            now={now}
-            busy={busy.has(card.id)}
-            onApprove={(opts) => run(card.id, () => controller.approveStepUp(card.id, opts))}
-            onDeny={(note) => run(card.id, () => controller.denyStepUpCard(card.id, note))}
-            onRevise={(directive) => run(card.id, () => controller.requestCardRevision(card.id, directive))}
-          />
-        ) : (
-          <DecisionAskCard
-            key={card.id}
-            card={card}
-            busy={busy.has(card.id)}
-            onAnswer={(optionId, note) => run(card.id, () => controller.answerAsk(card.id, optionId, note))}
-            onSendGuidance={(directive) => controller.sendDirectiveToSession(card.sessionId, directive)}
-          />
-        ),
-      )}
-
-      {bypass.length > 0 && (
-        <article className="needs-card">
-          <div className="card-header">
-            <h3 className="card-title">Gate Bypass Test</h3>
-            <span className="card-chip">
-              {bypass.filter((r) => r.refused).length}/{bypass.length} refused
-            </span>
-          </div>
-          <div className="card-body">
-            <div className="bypass-list">
-              {bypass.map((r) => (
-                <div key={r.id} className="bypass-row">
-                  <span className={`shield-badge${r.refused ? '' : ' failed'}`}>
-                    <ShieldIcon />
-                    {r.refused ? 'Refused' : 'Allowed'}
-                  </span>
-                  <div className="bypass-text">
-                    <strong>{r.label}</strong>
-                    <span className="card-meta">{r.detail}</span>
-                  </div>
-                  <span className="decision-code">{r.decision}</span>
+      {session.toolEvents.length > 0 && (
+        <div className="tool-trace-box">
+          <button
+            type="button"
+            className="tool-trace-toggle"
+            aria-expanded={showTools}
+            onClick={() => setShowTools((v) => !v)}
+          >
+            <span className="mono">{session.toolEvents.length} tool {session.toolEvents.length === 1 ? 'call' : 'calls'}</span>
+            <span className="muted">{showTools ? 'Hide' : 'Show trace'}</span>
+          </button>
+          {showTools && (
+            <div className="tool-trace-list">
+              {session.toolEvents.slice(-12).map((t) => (
+                <div key={t.id} className="tool-trace-row mono">
+                  <span className={`ov-dot ${t.status === 'error' ? 'rose' : t.status === 'running' ? 'amber' : 'green'}`} />
+                  <span className="strong">{t.toolName}</span>
+                  <span className="tool-row-text muted">{t.summary}</span>
+                  {t.durationMs !== undefined && <span className="muted">{(t.durationMs / 1000).toFixed(1)}s</span>}
                 </div>
               ))}
             </div>
-          </div>
-        </article>
+          )}
+        </div>
       )}
 
-      {cards.length === 0 && recentMessages.length === 0 && (
-        <div className="empty-note">Start a prompt below to run PingOne policy checks.</div>
+      {messages.length > 0 ? (
+        <div className="message-list" aria-label="Session messages">
+          {messages.map((m) => (
+            <div key={m.id} className={`message-row ${m.role}`}>
+              <div className="message-meta">
+                <span className="message-author">{m.author}</span>
+                <span className="message-time">{new Date(m.timestamp).toLocaleTimeString()}</span>
+              </div>
+              <FormattedMessageText text={m.text} streaming={m.streaming} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="needs-card empty-workspace-card">
+          <h3 className="card-title">{session.displayTitle || session.name}</h3>
+          <p className="muted mono">{session.cwd}</p>
+          <p className="muted">
+            Running {session.provider} ({session.model}) in {session.permissionMode} mode. Send a prompt below or press ⌘T for Terminal, Git Diff, or Local Preview.
+          </p>
+        </div>
       )}
+
+      {pendingApprovals.map((card) => (
+        <ToolApprovalCard
+          key={card.id}
+          card={card}
+          busy={busy.has(card.id)}
+          onRespond={(decision, note) => run(card.id, () => controller.respondApproval(card.id, decision, note))}
+        />
+      ))}
+
+      <div ref={bottomRef} />
     </div>
   );
 }
 
-export interface StepUpApproveOptions {
-  readonly note?: string;
-  readonly excludedChangeIds?: readonly string[];
-}
-
-export interface StepUpApprovalCardProps {
-  readonly card: StepUpCard;
-  readonly now: number;
+export interface ToolApprovalCardProps {
+  readonly card: ApprovalCard;
   readonly busy: boolean;
   readonly agentLabel?: string;
   readonly agentAvatar?: ReactNode;
   readonly integrated?: boolean;
   readonly onOpenAgent?: () => void;
-  readonly onApprove: (options?: StepUpApproveOptions) => void;
-  readonly onDeny: (note?: string) => void;
-  readonly onRevise?: (directive: string) => void;
+  readonly onRespond: (decision: 'allow' | 'allow-session' | 'deny', note?: string) => void;
 }
 
-export function StepUpApprovalCard({
+export function ToolApprovalCard({
   card,
-  now,
   busy,
   agentLabel,
   agentAvatar,
   integrated = false,
   onOpenAgent,
-  onApprove,
-  onDeny,
-  onRevise,
-}: StepUpApprovalCardProps) {
-  const [excludedIds, setExcludedIds] = useState<ReadonlySet<string>>(() => new Set());
+  onRespond,
+}: ToolApprovalCardProps) {
   const [note, setNote] = useState('');
-
-  useEffect(() => {
-    setExcludedIds(new Set());
-  }, [card.id, card.status]);
-
-  const remaining = Date.parse(card.expiresAt) - now;
   const pending = card.status === 'pending';
-  const expired = pending && remaining <= 0;
-  const approved = card.status === 'approved' || card.status === 'applied';
-  const toneClass = expired || card.status === 'denied' || card.status === 'expired'
-    ? ' is-denied'
-    : approved
-      ? ' is-approved'
-      : ' is-stepup';
-
-  const canSelectChanges = pending && !expired && card.changes.length > 1;
-  const activeChanges = useMemo(
-    () => (canSelectChanges ? card.changes.filter((c) => !excludedIds.has(c.id)) : card.changes),
-    [canSelectChanges, card.changes, excludedIds],
-  );
-  const keptCount = activeChanges.length;
-  const originalTotalCount = card.changes.length + (card.excludedChangeIds?.length ?? 0);
-
-  // Derive warnings from ALL currently selected changes (so excluding one of two changes with the
-  // same dangerFlag never hides the warning for the remaining selected change).
-  const activeDangerCallouts: { readonly key: string; readonly label: string; readonly summary?: string }[] = [];
-  const seenKinds = new Set<DangerFlagKind>();
-  for (const ch of activeChanges) {
-    if (!ch.dangerFlag) continue;
-    seenKinds.add(ch.dangerFlag);
-    activeDangerCallouts.push({
-      key: `${ch.dangerFlag}-${ch.id}`,
-      label: DANGER_LABELS[ch.dangerFlag],
-      summary: ch.summary,
-    });
-  }
-  for (const flag of card.dangerFlags) {
-    if (!seenKinds.has(flag) && !card.changes.some((c) => c.dangerFlag === flag)) {
-      activeDangerCallouts.push({ key: flag, label: DANGER_LABELS[flag] });
-    }
-  }
-
-  const toggleChange = (id: string) => {
-    setExcludedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const triggerRevision = () => {
-    const clean = note.trim();
-    if (!clean || busy || !onRevise) return;
-    onRevise(clean);
-    setNote('');
-  };
+  const approved = card.status === 'approved';
+  const toneClass = card.status === 'denied' ? ' is-denied' : approved ? ' is-approved' : ' is-stepup';
 
   return (
     <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
       <div className="card-header">
         <div className="card-header-left">
-          <h3 className="card-title">PingOne Step-Up Approval</h3>
+          <h3 className="card-title">Tool Approval · {card.toolName}</h3>
           {agentLabel && onOpenAgent ? (
             <button type="button" className="card-agent-link" onClick={onOpenAgent}>
               {agentAvatar}
@@ -359,69 +260,25 @@ export function StepUpApprovalCard({
             </button>
           ) : null}
         </div>
-        {!pending || expired ? (
-          <span className="card-chip">{expired ? 'Expired' : card.status}</span>
-        ) : null}
+        {!pending && <span className="card-chip">{card.status}</span>}
       </div>
 
       <div className="card-body">
-        <CibaSealStrip
-          card={card}
-          activeChanges={activeChanges}
-          remainingMs={remaining}
-          keptCount={keptCount}
-          totalCount={originalTotalCount}
-          activeDangerCount={activeDangerCallouts.length}
-          excludedMask={Array.from(excludedIds).sort().join(',')}
-        />
+        <ActionSealStrip card={card} />
 
-        <div className="change-list">
-          {card.changes.map((c) => {
-            const excluded = excludedIds.has(c.id);
-            if (canSelectChanges) {
-              return (
-                <label
-                  key={c.id}
-                  className={`card-change-toggle${excluded ? ' is-excluded' : ''}${c.dangerFlag ? ' is-flagged' : ''}`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!excluded}
-                    disabled={busy}
-                    onChange={() => toggleChange(c.id)}
-                  />
-                  <span className="card-change-copy">
-                    <strong>{c.resource}</strong>
-                    <span>{c.summary}</span>
-                  </span>
-                </label>
-              );
-            }
-            return (
-              <div key={c.id} className="card-change-static">
-                <strong>{c.resource}</strong>
-                <span>{c.summary}</span>
-              </div>
-            );
-          })}
+        <div className="approval-detail-box">
+          <div className="approval-summary strong">{card.summary}</div>
+          {card.command && <pre className="msg-code-block mono">{card.command}</pre>}
+          {!card.command && card.inputPreview && <pre className="msg-code-block mono">{card.inputPreview}</pre>}
+          <div className="card-meta mono">{card.cwd}</div>
         </div>
 
-        {activeDangerCallouts.map((warn) => (
-          <div key={warn.key} className="danger-callout" role="alert">
+        {card.risks.map((risk, i) => (
+          <div key={`${risk.kind}-${i}`} className="danger-callout" role="alert">
             <AlertIcon />
-            <span>
-              {warn.label}
-              {warn.summary ? ` · ${warn.summary}` : ''}
-            </span>
+            <span>{risk.label}</span>
           </div>
         ))}
-
-        {card.agentProseNote && (
-          <div className="untrusted-callout">
-            <span className="untrusted-label">Untrusted agent claim</span>
-            <span>“{card.agentProseNote}”</span>
-          </div>
-        )}
 
         {pending ? (
           <>
@@ -432,36 +289,13 @@ export function StepUpApprovalCard({
                 value={note}
                 disabled={busy}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Add constraint, rationale, or revision…"
-                aria-label={`Constraint or revision note for ${card.bindingCode}`}
+                placeholder="Optional note or reason if denying…"
+                aria-label="Approval note"
               />
-              {onRevise && (
-                <button
-                  className="compact-btn"
-                  type="button"
-                  disabled={busy || expired || note.trim().length === 0}
-                  onClick={triggerRevision}
-                >
-                  Request revision
-                </button>
-              )}
             </div>
 
             <div className="approval-bar">
-              <div className="code-group">
-                <div>
-                  <div className="field-label">Approval code</div>
-                  <div className="approval-code">{card.bindingCode}</div>
-                </div>
-                <div>
-                  <div className="field-label">Environment</div>
-                  <div className="approval-env mono">{card.environment}</div>
-                </div>
-                <div>
-                  <div className="field-label">Expires</div>
-                  <div className="approval-timer">{formatRemaining(remaining)}</div>
-                </div>
-              </div>
+              <span className="card-meta mono">{card.provider}</span>
               <Liquid
                 className="action-row goo-actions"
                 blur={4}
@@ -473,22 +307,20 @@ export function StepUpApprovalCard({
                   <button
                     className="btn-approve"
                     type="button"
-                    title="Approves locally using a simulated PingOne token"
-                    aria-label={
-                      excludedIds.size > 0
-                        ? `Approve ${keptCount} of ${card.changes.length} (local simulation)`
-                        : 'Approve (local simulation)'
-                    }
-                    disabled={busy || remaining <= 0 || keptCount === 0}
-                    onClick={() => {
-                      if (Date.parse(card.expiresAt) <= Date.now()) return;
-                      onApprove({
-                        note: note.trim() || undefined,
-                        excludedChangeIds: excludedIds.size > 0 ? Array.from(excludedIds) : undefined,
-                      });
-                    }}
+                    disabled={busy}
+                    onClick={() => onRespond('allow', note.trim() || undefined)}
                   >
-                    {excludedIds.size > 0 ? `Approve ${keptCount} of ${card.changes.length}` : 'Approve'}
+                    Approve
+                  </button>
+                </Liquid.Item>
+                <Liquid.Item morph={{ shape: true }} transition="snappy">
+                  <button
+                    className="option-btn"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRespond('allow-session', note.trim() || undefined)}
+                  >
+                    Allow for session
                   </button>
                 </Liquid.Item>
                 <Liquid.Item morph={{ shape: true }} transition="snappy">
@@ -496,7 +328,7 @@ export function StepUpApprovalCard({
                     className="btn-deny"
                     type="button"
                     disabled={busy}
-                    onClick={() => onDeny(note.trim() || undefined)}
+                    onClick={() => onRespond('deny', note.trim() || undefined)}
                   >
                     Deny
                   </button>
@@ -507,129 +339,9 @@ export function StepUpApprovalCard({
         ) : (
           <div className="resolved-stack">
             <div className={`resolved-banner ${approved ? 'approved' : 'denied'}`}>
-              {approved
-                ? `Approved locally (sim · ${card.bindingCode})`
-                : card.status === 'expired'
-                  ? `Expired · no write to ${card.environment}`
-                  : `Denied · blocked write to ${card.environment}`}
+              {approved ? 'Approved and executed' : 'Denied by user'}
             </div>
-            {card.readbackSummary && <div className="card-meta">{card.readbackSummary}</div>}
-          </div>
-        )}
-      </div>
-    </article>
-  );
-}
-
-export interface DecisionAskCardProps {
-  readonly card: AskCard;
-  readonly busy: boolean;
-  readonly agentLabel?: string;
-  readonly agentAvatar?: ReactNode;
-  readonly integrated?: boolean;
-  readonly onOpenAgent?: () => void;
-  readonly onAnswer: (optionId: string, note?: string) => void;
-  readonly onSendGuidance?: (directive: string) => void;
-}
-
-export function DecisionAskCard({
-  card,
-  busy,
-  agentLabel,
-  agentAvatar,
-  integrated = false,
-  onOpenAgent,
-  onAnswer,
-  onSendGuidance,
-}: DecisionAskCardProps) {
-  const [customNote, setCustomNote] = useState('');
-  const chosen = card.options.find((o) => o.id === card.selectedOptionId);
-  const firstSafeIdx = card.options.findIndex((o) => !o.destructive);
-  const toneClass = card.status === 'pending' ? ' is-ask' : ' is-approved';
-
-  // Security invariant (§9): typed text sends a follow-up directive to the agent but NEVER answers the card.
-  const submitGuidance = (e: FormEvent) => {
-    e.preventDefault();
-    const clean = customNote.trim();
-    if (!clean || busy || !onSendGuidance) return;
-    onSendGuidance(`[Regarding "${card.title}"]: ${clean}`);
-    setCustomNote('');
-  };
-
-  return (
-    <article className={integrated ? `ov-card${toneClass}` : 'needs-card'}>
-      <div className="card-header">
-        <div className="card-header-left">
-          <h3 className="card-title">{card.title}</h3>
-          {agentLabel && onOpenAgent ? (
-            <button type="button" className="card-agent-link" onClick={onOpenAgent}>
-              {agentAvatar}
-              <span>{agentLabel}</span>
-            </button>
-          ) : null}
-        </div>
-        {card.status !== 'pending' && <span className="card-chip">Answered</span>}
-      </div>
-
-      <div className="card-body">
-        <div className="decision-question">{card.prompt}</div>
-        {card.status === 'pending' ? (
-          <>
-            <Liquid
-              className="decision-options goo-actions"
-              blur={4}
-              contrast={24}
-              fill="#ffffff"
-              shadow="inset 0 1px 0 rgba(255, 255, 255, 0.32)"
-            >
-              {card.options.map((opt, i) => {
-                const dotColor = opt.destructive ? '#fb7185' : i === firstSafeIdx ? '#4ade80' : '#a1a1aa';
-                return (
-                  <Liquid.Item key={opt.id} morph={{ shape: true }} transition="snappy">
-                    <button
-                      className={opt.destructive ? 'option-btn is-destructive' : 'option-btn'}
-                      type="button"
-                      disabled={busy}
-                      title={opt.description}
-                      onClick={() => onAnswer(opt.id, customNote.trim() || undefined)}
-                    >
-                      <span className="status-dot" style={{ background: dotColor }} />
-                      <span>{opt.label}</span>
-                      {opt.description ? <span className="option-desc">{opt.description}</span> : null}
-                    </button>
-                  </Liquid.Item>
-                );
-              })}
-            </Liquid>
-
-            <form className="card-note-row" onSubmit={submitGuidance}>
-              <input
-                className="card-note-input"
-                type="text"
-                value={customNote}
-                disabled={busy}
-                onChange={(e) => setCustomNote(e.target.value)}
-                placeholder="Attach a note before choosing, or send guidance to the agent…"
-                aria-label={`Guidance note for ${card.title}`}
-              />
-              {onSendGuidance && (
-                <button
-                  className="compact-btn"
-                  type="submit"
-                  disabled={busy || customNote.trim().length === 0}
-                >
-                  Send note
-                </button>
-              )}
-            </form>
-          </>
-        ) : (
-          <div className="resolved-stack">
-            <div className="resolved-banner approved">
-              <CheckIcon color="#4ade80" />
-              <span>{chosen?.label ?? card.selectedOptionId}</span>
-            </div>
-            {card.responseNote && <div className="card-meta">Note: “{card.responseNote}”</div>}
+            {card.responseNote && <div className="card-meta">Note: {card.responseNote}</div>}
           </div>
         )}
       </div>

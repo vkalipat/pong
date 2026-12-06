@@ -1,4 +1,4 @@
-/* Full-bleed animated dither cockpit shell with floating rounded frosted sidebars.
+/* Full-bleed animated dither workspace shell with floating rounded frosted sidebars.
    Two-font system: Plus Jakarta Sans (headings) + Mona Sans (body and all subfont groups).
    Zero visible scrollbars anywhere; smooth scrolling preserved. */
 
@@ -376,6 +376,35 @@ html[data-desktop="mac"] .hl-tray::before {
   background: rgba(255, 255, 255, 0.12);
 }
 
+.hl-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hl-top-actions .hl-new-agent {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hl-resume-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--line-1);
+  color: var(--ink-2);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.hl-resume-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: var(--line-2);
+  color: #ffffff;
+}
+
 .hl-new-agent {
   height: 32px;
   display: flex;
@@ -606,6 +635,81 @@ html[data-desktop="mac"] .hl-tray::before {
   border: 1px solid rgba(251, 191, 36, 0.45);
 }
 
+.hl-proj-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.hl-proj-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 3px;
+}
+
+.hl-proj-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  color: var(--ink-3);
+  font-size: 11px;
+  transition: color 140ms ease;
+}
+.hl-proj-toggle:hover {
+  color: #ffffff;
+}
+
+.hl-proj-name {
+  font-family: var(--font-heading);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hl-proj-branch {
+  font-size: 10px;
+  color: var(--ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 82px;
+}
+
+.hl-proj-add {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.hl-proj-add:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.hl-provider-tag {
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--ink-3);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
 .hl-empty-list {
   padding: 12px 10px;
   font-size: var(--text-meta);
@@ -718,6 +822,21 @@ html[data-desktop="mac"] .hl-tray::before {
   flex-shrink: 0;
   display: grid;
   place-items: center;
+}
+
+.hl-head-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hl-head-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hl-head-name {

@@ -258,6 +258,27 @@
 .iv-send:hover { opacity: 0.9; }
 .iv-send:active { transform: scale(0.95); }
 
+.iv-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.18);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+  font-size: var(--text-meta, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.iv-stop-btn:hover {
+  background: rgba(244, 63, 94, 0.28);
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #ffffff;
+}
+
 .iv-composer :focus-visible,
 .iv-pop :focus-visible {
   outline: 2px solid rgba(94, 234, 212, 0.7);

@@ -1,5 +1,5 @@
 // DSP and microphone capture for the composer's dot-matrix LED waveform, plus 16 kHz PCM for local STT.
-import type { VoiceVisualizerFrame } from '../types/cockpit';
+import type { VoiceVisualizerFrame } from '../types/pong';
 
 export const DEFAULT_VISUALIZER_COLUMNS = 48;
 export const SPEECH_BAND_HZ = { min: 85, max: 4000 } as const;
