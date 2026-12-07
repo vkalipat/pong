@@ -1,0 +1,42 @@
+{
+  "modelId": "melser/cohere-transcribe-2.0-nano-onnx",
+  "revision": "8b08c53298bcb9277bd25bdc16f86126a27a9449",
+  "files": {
+    "manifest.json": {
+      "bytes": 19392,
+      "sha256": "fe3f063d2258a27134566fab12b2c003671ca0dec66fd292781956a0c2a1b14e"
+    },
+    "frontend.f32": {
+      "bytes": 133184,
+      "sha256": "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f"
+    },
+    "tokenizer.json": {
+      "bytes": 1816684,
+      "sha256": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"
+    },
+    "cache_init/model.onnx": {
+      "bytes": 13286,
+      "sha256": "32736cb129c7929aa5b2e37ae864981eff86832c7e66c1f39ed1c873d48e0f15"
+    },
+    "cache_init/model.onnx.data": {
+      "bytes": 5734400,
+      "sha256": "d9b3bc0ec71c2166733d0c6bf0bd11cdbf305ea2d50c0f1c997e2ae6b8d1a438"
+    },
+    "decoder/model.onnx": {
+      "bytes": 81613,
+      "sha256": "217598cecc5bd27cfea934d73c6985d8e603d95500629db2e4116bbcd30f8ca4"
+    },
+    "decoder/model.onnx.data": {
+      "bytes": 103862272,
+      "sha256": "d920308c540eda9bbd5b704ceb0abfc4bc89c8621c86903418baf24c3a786369"
+    },
+    "encoder/model.onnx": {
+      "bytes": 525638,
+      "sha256": "843be8dcae072d316b6f6bbe3fe2f11ecf5c61db4d467d23479d3a155478d364"
+    },
+    "encoder/model.onnx.data": {
+      "bytes": 369399808,
+      "sha256": "8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870"
+    }
+  }
+}

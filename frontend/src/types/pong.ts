@@ -9,6 +9,7 @@ export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max';
 export type AgentStatus = 'ready' | 'running' | 'needs-approval' | 'idle' | 'error';
 
 export type LocalVoiceModelId =
+  | 'melser/cohere-transcribe-2.0-nano-onnx'
   | 'Workmind/moonshine-streaming-small-ONNX'
   | 'onnx-community/moonshine-base-ONNX'
   | 'onnx-community/moonshine-tiny-ONNX'
@@ -18,7 +19,7 @@ export type LocalVoiceModelId =
 export interface LocalVoiceModelSpec {
   readonly id: LocalVoiceModelId;
   readonly label: string;
-  readonly family: 'moonshine' | 'whisper';
+  readonly family: 'cohere' | 'moonshine' | 'whisper';
   readonly approxSizeMb: number;
   readonly sampleRate: 16000;
   readonly localBasePath: string;

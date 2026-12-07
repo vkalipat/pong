@@ -6,13 +6,23 @@ export const MOONSHINE_FRAME_SAMPLES = 80; // 5 ms @ 16 kHz required by Moonshin
 
 export const LOCAL_VOICE_MODELS: readonly LocalVoiceModelSpec[] = [
   {
+    id: 'melser/cohere-transcribe-2.0-nano-onnx',
+    label: 'Cohere Transcribe 2.0 Nano',
+    family: 'cohere',
+    approxSizeMb: 460,
+    sampleRate: 16000,
+    localBasePath: `${LOCAL_MODELS_BASE_PATH}melser/cohere-transcribe-2.0-nano-onnx/`,
+    description: 'Default. Cohere Labs 450M FastConformer + GQA decoder (4-bit ONNX, 14 languages + auto-detect).',
+    license: 'Apache-2.0',
+  },
+  {
     id: 'Workmind/moonshine-streaming-small-ONNX',
     label: 'Moonshine v2 Small',
     family: 'moonshine',
     approxSizeMb: 162,
     sampleRate: 16000,
     localBasePath: `${LOCAL_MODELS_BASE_PATH}Workmind/moonshine-streaming-small-ONNX/`,
-    description: 'Default. Latest Moonshine v2 architecture (123M, ~7.8% WER) for accurate on-device English.',
+    description: 'Compact Moonshine v2 architecture (123M, ~7.8% WER) for fast on-device English.',
     license: 'MIT',
   },
   {
@@ -57,7 +67,7 @@ export const LOCAL_VOICE_MODELS: readonly LocalVoiceModelSpec[] = [
   },
 ];
 
-export const DEFAULT_LOCAL_VOICE_MODEL_ID: LocalVoiceModelId = 'Workmind/moonshine-streaming-small-ONNX';
+export const DEFAULT_LOCAL_VOICE_MODEL_ID: LocalVoiceModelId = 'melser/cohere-transcribe-2.0-nano-onnx';
 
 /** Zero-pads 16 kHz PCM audio to a clean multiple of `frameSamples` (80 = 5 ms for Moonshine v2). */
 export function padAudioToFrameMultiple(audio: Float32Array, frameSamples = MOONSHINE_FRAME_SAMPLES): Float32Array {
@@ -99,6 +109,8 @@ export type SttWorkerRequest =
   | { readonly type: 'init'; readonly modelId: LocalVoiceModelId }
   /** `audio` is 16 kHz mono PCM. `final: false` asks for a live partial transcript. */
   | { readonly type: 'transcribe'; readonly requestId: string; readonly audio: Float32Array; readonly final: boolean }
+  /** Cancels any in-flight partial or final transcription without unloading the model. */
+  | { readonly type: 'cancel' }
   | { readonly type: 'dispose' };
 
 export type SttWorkerResponse =
@@ -137,12 +149,15 @@ export interface SttWorkerPort {
 export interface SttController {
   readonly status: VoiceModelInstallStatus;
   readonly progress: number;
+  readonly hasPartialInFlight: boolean;
   init(modelId?: LocalVoiceModelId): void;
   /**
    * Sends a copy of `audio` to the worker and returns its request id. A partial request is skipped
    * (returns null) while another partial is still running, so live transcripts never queue up.
    */
   transcribe(audio: Float32Array, final: boolean): string | null;
+  /** Signals the worker to abort any in-flight transcription without unloading weights. */
+  cancel(): void;
   handleMessage(message: SttWorkerResponse): void;
   dispose(): void;
 }
@@ -167,9 +182,13 @@ export function createSttController(port: SttWorkerPort, callbacks: SttCallbacks
     get progress() {
       return progress;
     },
+    get hasPartialInFlight() {
+      return partialInFlight !== null;
+    },
     init(modelId = DEFAULT_LOCAL_VOICE_MODEL_ID) {
       if (disposed) return;
       progress = 0;
+      partialInFlight = null;
       setStatus('loading');
       port.postMessage({ type: 'init', modelId }, []);
     },
@@ -180,6 +199,11 @@ export function createSttController(port: SttWorkerPort, callbacks: SttCallbacks
       const copy = audio.slice();
       port.postMessage({ type: 'transcribe', requestId, audio: copy, final }, [copy.buffer]);
       return requestId;
+    },
+    cancel() {
+      if (disposed) return;
+      partialInFlight = null;
+      port.postMessage({ type: 'cancel' }, []);
     },
     handleMessage(message) {
       if (disposed) return;

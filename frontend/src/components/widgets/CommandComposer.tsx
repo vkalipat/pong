@@ -1,6 +1,6 @@
 // Pong CommandComposer powered by voice-glow, thinking-orbs, 4px PixelGridPopover menus,
 // inline ReasoningEffortControl (with Force Touch haptics), real workspace file attachments,
-// dynamic provider model switching, permission mode picker, and local Moonshine v2 Small voice STT.
+// dynamic provider model switching, permission mode picker, and local Cohere Transcribe 2.0 Nano voice STT.
 import {
   useCallback,
   useEffect,
@@ -116,7 +116,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
     return { gather: 1, offset: Math.sin(t) * 0.72, stretch: 0.32, heldLevel: 0.76 };
   }, []);
 
-  // Auto-select an installed offline speech model on startup
+  // Auto-select an installed offline speech model on startup (skip if dictation is already active)
   useEffect(() => {
     let alive = true;
     const currentId = controller.getSnapshot().composer.voiceModelId;
@@ -125,7 +125,10 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
       for (const m of LOCAL_VOICE_MODELS) {
         if (m.id === currentId) continue;
         if (await checkLocalModelInstalled(m.id)) {
-          if (alive) controller.updateComposer({ voiceModelId: m.id, voiceModelStatus: 'ready' });
+          const snap = controller.getSnapshot().composer;
+          if (alive && snap.voiceModelId === currentId && snap.voiceStatus === 'idle') {
+            controller.updateComposer({ voiceModelId: m.id, voiceModelStatus: 'ready' });
+          }
           return;
         }
       }
@@ -158,23 +161,26 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
     };
   }, [open?.id, activeSessionId, controller]);
 
-  // Restart local STT worker whenever the user selects a different voice model in Settings
-  const prevVoiceModelRef = useRef(composer.voiceModelId);
+  // Restart local STT worker whenever the user selects a different voice model in Settings,
+  // deferring disposal while a recording or final transcription is in flight so audio is never lost.
+  const activeWorkerModelRef = useRef(composer.voiceModelId);
   useEffect(() => {
-    if (prevVoiceModelRef.current === composer.voiceModelId) return;
-    prevVoiceModelRef.current = composer.voiceModelId;
+    if (activeWorkerModelRef.current === composer.voiceModelId || voiceBusy) return;
+    const nextModelId = composer.voiceModelId;
+    activeWorkerModelRef.current = nextModelId;
     sttGenRef.current += 1;
     sttRef.current?.dispose();
     sttRef.current = null;
-    void checkLocalModelInstalled(composer.voiceModelId)
+    void checkLocalModelInstalled(nextModelId)
       .then((ok) => {
+        if (controller.getSnapshot().composer.voiceModelId !== nextModelId) return;
         controller.updateComposer({
           voiceModelStatus: ok ? 'ready' : 'not-installed',
           voiceModelProgress: ok ? 100 : 0,
         });
       })
       .catch(() => {});
-  }, [composer.voiceModelId, controller]);
+  }, [composer.voiceModelId, voiceBusy, controller]);
 
   // Stop any live microphone recording if the composer is hidden (e.g. switched to Overview or Terminal)
   useEffect(() => {
@@ -185,6 +191,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
       partialReqIdsRef.current.clear();
       pendingFinalRef.current = null;
       captureSessionIdRef.current = null;
+      sttRef.current?.cancel();
       activeStreamRef.current?.getTracks().forEach((t) => t.stop());
       activeStreamRef.current = null;
       mic.stop();
@@ -347,7 +354,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
     partialTimerRef.current = window.setInterval(() => {
       const stt = sttRef.current;
       const cap = captureRef.current;
-      if (stt?.status === 'ready' && cap) {
+      if (stt?.status === 'ready' && !stt.hasPartialInFlight && cap) {
         const reqId = stt.transcribe(cap.snapshot16k(), false);
         if (reqId !== null) partialReqIdsRef.current.add(reqId);
       }
@@ -400,6 +407,7 @@ export function CommandComposer({ onOpenSettings, modalOpen = false, hidden = fa
       partialReqIdsRef.current.clear();
       pendingFinalRef.current = null;
       captureSessionIdRef.current = null;
+      sttRef.current?.cancel();
       activeStreamRef.current?.getTracks().forEach((t) => t.stop());
       activeStreamRef.current = null;
       mic.stop();

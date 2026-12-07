@@ -24,10 +24,10 @@ Or build and install the native Apple Silicon macOS app (`.dmg`):
 ```bash
 cd frontend
 npm ci
-# Optional: bundle Moonshine v2 Small weights (~162 MB) for offline first-use dictation
+# Optional: bundle Cohere Transcribe 2.0 Nano weights (~460 MB) for offline first-use dictation
 npm run install:voice-model
 npm run app:dmg
-open ../release/Pong-0.2.1-arm64.dmg
+open ../release/Pong-0.2.2-arm64.dmg
 ```
 
 Local DMG builds use ad-hoc signing (`identity: "-"`). If moved between Macs, macOS Gatekeeper may quarantine the app until opened from Finder via right-click and **Open**. To run the Electron shell against a live Vite server with one shared daemon, run `npm run dev:electron` in one terminal and `npm run app:dev` in another.
@@ -41,7 +41,7 @@ First launch opens a five-step setup wizard starting with **Live Scan**: Pong de
 3. Project-grouped rail and git worktrees: groups sessions by repository and supports isolated git worktrees under `~/.pong/worktrees/` with dirty-worktree delete protection. Resuming `~/.claude/projects` and `~/.codex/sessions` threads stays opt-in.
 4. Dither Command Overview: four-tab command board (`Overview`, `Repositories`, `Approvals`, `Audit`) with rolling-digit KPIs, halftone dot-matrix sparklines, stacked local git commit velocity, ranked top repositories, 14-day repository pulse cards, and a docked right-hand Details and Quick-Ask drawer.
 5. Built-in PTY, Git Diff, and Preview tabs: press `⌘T` in any workspace to open a zsh terminal (`forkpty` + xterm.js on macOS, pipe fallback otherwise), view uncommitted git diffs, or preview a loopback dev server.
-6. Local voice dictation and Force Touch haptics: runs Moonshine v2 Small (`Workmind/moonshine-streaming-small-ONNX`) in a Web Worker. Weights stay offline after `npm run install:voice-model`, or download on first dictation. The reasoning effort slider triggers native macOS Force Touch alignment haptics.
+6. Local voice dictation and Force Touch haptics: runs Cohere Transcribe 2.0 Nano (`CohereLabs/cohere-transcribe-2.0-nano` via the 4-bit Apache-2.0 ONNX bundle `melser/cohere-transcribe-2.0-nano-onnx`, 14 languages with auto-detect) in a Web Worker, with Moonshine v2 Small and Whisper available in Settings. Weights stay offline after `npm run install:voice-model`, or download into browser cache on first dictation. The reasoning effort slider triggers native macOS Force Touch alignment haptics.
 
 ## Architecture
 

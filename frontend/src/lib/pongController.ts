@@ -24,7 +24,9 @@ import type {
   ThroughputPoint,
 } from '../types/pong';
 
-const UI_PREF_KEY = 'pong.ui.v2';
+const UI_PREF_KEY = 'pong.ui.v3';
+const LEGACY_UI_PREF_KEY = 'pong.ui.v2';
+const LEGACY_DEFAULT_VOICE_MODEL_ID: LocalVoiceModelId = 'Workmind/moonshine-streaming-small-ONNX';
 const DEFAULT_THROUGHPUT: readonly ThroughputPoint[] = Array.from({ length: 32 }, () => ({ value: 0.08 }));
 
 export interface ActiveRunMeta {
@@ -85,10 +87,28 @@ interface UiPrefs {
   voiceModelId: LocalVoiceModelId;
 }
 
-function readUiPrefs(): UiPrefs {
+export function readUiPrefsFromStorage(storage: Pick<Storage, 'getItem'> | null | undefined): UiPrefs {
+  if (!storage) return { activeSessionId: null, voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID };
   try {
-    const raw = window.localStorage.getItem(UI_PREF_KEY);
-    if (!raw) return { activeSessionId: null, voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID };
+    const raw = storage.getItem(UI_PREF_KEY);
+    if (!raw) {
+      // Preserve activeSessionId and any explicit non-default voice choice from v2 while
+      // upgrading the legacy Moonshine v2 Small default to Cohere Transcribe 2.0 Nano.
+      const legacyRaw = storage.getItem(LEGACY_UI_PREF_KEY);
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as { activeSessionId?: unknown; voiceModelId?: unknown };
+        const activeSessionId = typeof legacy.activeSessionId === 'string' ? legacy.activeSessionId : null;
+        const legacyVoice = LOCAL_VOICE_MODELS.some((m) => m.id === legacy.voiceModelId)
+          ? (legacy.voiceModelId as LocalVoiceModelId)
+          : null;
+        const voiceModelId =
+          legacyVoice && legacyVoice !== LEGACY_DEFAULT_VOICE_MODEL_ID
+            ? legacyVoice
+            : DEFAULT_LOCAL_VOICE_MODEL_ID;
+        return { activeSessionId, voiceModelId };
+      }
+      return { activeSessionId: null, voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID };
+    }
     const parsed = JSON.parse(raw) as { activeSessionId?: unknown; voiceModelId?: unknown };
     const activeSessionId = typeof parsed.activeSessionId === 'string' ? parsed.activeSessionId : null;
     const validVoice = LOCAL_VOICE_MODELS.some((m) => m.id === parsed.voiceModelId)
@@ -98,6 +118,10 @@ function readUiPrefs(): UiPrefs {
   } catch {
     return { activeSessionId: null, voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID };
   }
+}
+
+function readUiPrefs(): UiPrefs {
+  return readUiPrefsFromStorage(typeof window !== 'undefined' ? window.localStorage : null);
 }
 
 function saveUiPrefs(patch: Partial<UiPrefs>): void {

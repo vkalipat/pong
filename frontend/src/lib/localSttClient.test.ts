@@ -28,17 +28,23 @@ const jsonResponse = (body: unknown, ok = true) =>
   ({ ok, json: async () => body }) as unknown as Response;
 
 describe('LOCAL_VOICE_MODELS', () => {
-  it('lists the five MIT models with Moonshine v2 Small as default', () => {
+  it('lists the six open-source models with Cohere Transcribe 2.0 Nano as default', () => {
     expect(LOCAL_VOICE_MODELS.map((m) => m.id)).toEqual([
+      'melser/cohere-transcribe-2.0-nano-onnx',
       'Workmind/moonshine-streaming-small-ONNX',
       'onnx-community/moonshine-base-ONNX',
       'onnx-community/moonshine-tiny-ONNX',
       'onnx-community/whisper-tiny.en',
       'onnx-community/whisper-base.en',
     ]);
-    expect(DEFAULT_LOCAL_VOICE_MODEL_ID).toBe('Workmind/moonshine-streaming-small-ONNX');
+    expect(DEFAULT_LOCAL_VOICE_MODEL_ID).toBe('melser/cohere-transcribe-2.0-nano-onnx');
+    expect(getLocalVoiceModel(DEFAULT_LOCAL_VOICE_MODEL_ID)).toMatchObject({
+      family: 'cohere',
+      license: 'Apache-2.0',
+      approxSizeMb: 460,
+    });
     for (const m of LOCAL_VOICE_MODELS) {
-      expect(m.license).toBe('MIT');
+      expect(['Apache-2.0', 'MIT']).toContain(m.license);
       expect(m.sampleRate).toBe(16000);
       expect(m.localBasePath).toBe(`/models/${m.id}/`);
     }
@@ -133,19 +139,27 @@ describe('createSttController', () => {
     expect(onTranscript).toHaveBeenCalledWith({ requestId: id, text: 'build the bank tenant', final: true });
   });
 
-  it('skips a partial while another partial is in flight, but never skips a final', () => {
+  it('skips a partial while another partial is in flight, tracks hasPartialInFlight, supports cancel, and never skips a final', () => {
     const { port, sent } = fakePort();
     const onTranscript = vi.fn();
     const stt = createSttController(port, { onTranscript });
+    expect(stt.hasPartialInFlight).toBe(false);
     const first = stt.transcribe(new Float32Array(4), false);
     expect(first).not.toBeNull();
+    expect(stt.hasPartialInFlight).toBe(true);
     expect(stt.transcribe(new Float32Array(4), false)).toBeNull();
     expect(stt.transcribe(new Float32Array(4), true)).not.toBeNull();
     expect(sent).toHaveLength(2);
 
     stt.handleMessage({ type: 'partial', requestId: first!, text: 'build the' });
+    expect(stt.hasPartialInFlight).toBe(false);
     expect(onTranscript).toHaveBeenCalledWith({ requestId: first, text: 'build the', final: false });
     expect(stt.transcribe(new Float32Array(4), false)).not.toBeNull();
+    expect(stt.hasPartialInFlight).toBe(true);
+
+    stt.cancel();
+    expect(stt.hasPartialInFlight).toBe(false);
+    expect(sent[sent.length - 1]!.message).toEqual({ type: 'cancel' });
   });
 
   it('separates load errors from per-request errors', () => {

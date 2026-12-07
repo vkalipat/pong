@@ -3,7 +3,7 @@
   "description": "Personal multi-agent desktop workspace",
   "author": "Vedant Kalipatnapu",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -88,6 +88,7 @@
     "@xterm/xterm": "^6.0.0",
     "bot-avatars": "^0.2.2",
     "liquid-gooey": "^0.2.2",
+    "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "thinking-orbs": "^0.3.2",

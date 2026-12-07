@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PongController } from './pongController';
+import { PongController, readUiPrefsFromStorage } from './pongController';
+import { DEFAULT_LOCAL_VOICE_MODEL_ID } from './localSttClient';
 import type { BootstrapPayload, DaemonClient, DaemonEvent, SubscribeCallbacks } from './daemonClient';
 
 function makeStubClient(boot: BootstrapPayload) {
@@ -177,5 +178,63 @@ describe('PongController', () => {
     expect(vm.activeSession).toBeUndefined();
     expect(vm.state.profile.onboardingCompleted).toBe(false);
     ctrl.dispose();
+  });
+
+  it('migrates legacy v2 voice default to Cohere while preserving explicit v2 user choices and v3 priority', () => {
+    const makeStore = (entries: Record<string, string>) => ({
+      getItem: (k: string) => entries[k] ?? null,
+    });
+
+    // Legacy v2 default upgrades to Cohere Transcribe 2.0 Nano and preserves activeSessionId
+    expect(
+      readUiPrefsFromStorage(
+        makeStore({
+          'pong.ui.v2': JSON.stringify({
+            activeSessionId: 's-9',
+            voiceModelId: 'Workmind/moonshine-streaming-small-ONNX',
+          }),
+        }),
+      ),
+    ).toEqual({
+      activeSessionId: 's-9',
+      voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID,
+    });
+
+    // Explicit non-default v2 choice (e.g. Whisper Tiny) is preserved
+    expect(
+      readUiPrefsFromStorage(
+        makeStore({
+          'pong.ui.v2': JSON.stringify({
+            activeSessionId: 's-4',
+            voiceModelId: 'onnx-community/whisper-tiny.en',
+          }),
+        }),
+      ),
+    ).toEqual({
+      activeSessionId: 's-4',
+      voiceModelId: 'onnx-community/whisper-tiny.en',
+    });
+
+    // Corrupt v2 JSON falls back cleanly
+    expect(readUiPrefsFromStorage(makeStore({ 'pong.ui.v2': '{bad json' }))).toEqual({
+      activeSessionId: null,
+      voiceModelId: DEFAULT_LOCAL_VOICE_MODEL_ID,
+    });
+
+    // v3 takes priority over v2 (including explicit choice of Moonshine v2 Small)
+    expect(
+      readUiPrefsFromStorage(
+        makeStore({
+          'pong.ui.v2': JSON.stringify({ activeSessionId: 's-old', voiceModelId: 'onnx-community/whisper-tiny.en' }),
+          'pong.ui.v3': JSON.stringify({
+            activeSessionId: 's-new',
+            voiceModelId: 'Workmind/moonshine-streaming-small-ONNX',
+          }),
+        }),
+      ),
+    ).toEqual({
+      activeSessionId: 's-new',
+      voiceModelId: 'Workmind/moonshine-streaming-small-ONNX',
+    });
   });
 });
